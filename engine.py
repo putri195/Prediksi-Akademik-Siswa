@@ -1,4 +1,4 @@
-"""Pembentukan fitur dan profil identik dengan notebook penelitian."""
+"""Pembentukan fitur dinamis dan profil sesuai Notebook 1 (14)."""
 import re
 import numpy as np
 import pandas as pd
@@ -7,12 +7,19 @@ MAPEL = ['pai','matematika','pancasila','b.indonesia','pjok','senbud','b.inggris
 NAMA_MAPEL = dict(zip(MAPEL, ['Pendidikan Agama Islam','Matematika','Pendidikan Pancasila','Bahasa Indonesia','PJOK','Seni Budaya','Bahasa Inggris','Bahasa Madura','Bahasa Arab','IPAS']))
 KATEGORI = {'Sains':['ipas'],'Numerasi':['matematika'],'Motorik':['pjok'],'Seni':['senbud'],'Literasi Bahasa':['b.indonesia','b.inggris','b.arab','b.madura'],'Sosial':['pai','pancasila']}
 STAT = ['Last','Mean','Min','Max','Std','Trend']
-FITUR = [f'{m}_{s}' for m in MAPEL for s in STAT]+['ipas_belum_diajarkan','ipas_kosong_lain']
+PENANDA = ['ipas_belum_diajarkan','ipas_kosong_lain']
+FITUR_SHORT = MAPEL + PENANDA
+FITUR_LONG = [f'{m}_{s}' for m in MAPEL for s in STAT] + PENANDA
+FITUR = FITUR_LONG
+URUTAN_KATEGORI = ['Literasi Bahasa','Numerasi','Sains','Motorik','Seni','Sosial']
+ALGORITMA = ['Decision Tree','Random Forest','XGBoost']
+KOMBINASI = [(a,s) for a in ALGORITMA for s in ('short','long')]
+VERSI_FITUR = 'long_dinamis_ddof1_v1'
 
 def tingkat(kelas):
     m = re.search(r'\d+', str(kelas))
     if not m or not 1 <= int(m.group()) <= 6:
-        raise ValueError(f'Tingkat kelas tidak valid: {kelas}')
+        raise ValueError('Tingkat kelas tidak valid.')
     return int(m.group())
 
 def periode_info(p):
@@ -23,13 +30,14 @@ def baca_rapor(file):
     # Konversi ID setelah normalisasi nama kolom; converter menjaga ID teks.
     df = pd.read_excel(file, sheet_name=0, dtype=str)
     df.columns = df.columns.str.strip().str.lower()
-    wajib = ['id_siswa','nama_siswa','kelas','semester','tahun_ajaran']+MAPEL
+    wajib = ['id_siswa','kelas','semester','tahun_ajaran']+MAPEL
     if df.columns.duplicated().any():
         raise ValueError('Terdapat nama kolom ganda.')
     missing = set(wajib)-set(df.columns)
     if missing: raise ValueError('Kolom tidak ditemukan: '+', '.join(sorted(missing)))
     df['id_siswa'] = df.id_siswa.astype('string').str.strip()
-    df['nama_siswa'] = df.nama_siswa.astype('string').str.strip()
+    # Jangan simpan nama atau atribut identitas lain dalam data aplikasi.
+    df = df[wajib].copy()
     tahun = pd.to_numeric(df.tahun_ajaran.astype('string').str.extract(r'^(\d{4})')[0],errors='coerce')
     sem = pd.to_numeric(df.semester,errors='coerce')
     if (df.id_siswa.isna()|df.id_siswa.eq('')|tahun.isna()|~sem.isin([1,2])).any():
@@ -40,17 +48,24 @@ def baca_rapor(file):
     for m in MAPEL:
         df[m]=pd.to_numeric(df[m],errors='coerce').replace([np.inf,-np.inf],np.nan)
         if ((df[m]<0)|(df[m]>100)).any(): raise ValueError(f'Nilai {m} di luar rentang 0–100.')
+    if df.loc[df.tingkat <= 2, 'ipas'].notna().any():
+        raise ValueError('Periksa nilai IPAS pada kelas 1–2.')
     if df.duplicated(['id_siswa','periode']).any(): raise ValueError('Ada catatan ganda untuk ID dan periode yang sama.')
+    # Gunakan kode id_siswa dari Excel, tanpa nama dan tanpa nomor samaran baru.
+    if not df['id_siswa'].str.fullmatch(r'S\d{4}-\d{3,}').all():
+        raise ValueError('Format ID siswa harus seperti S2020-001.')
     return df.sort_values(['id_siswa','periode']).reset_index(drop=True)
 
-def opsi_target(riwayat):
-    """Target historis + semester berikutnya; tidak ada prediksi rekursif."""
+def opsi_target(riwayat, skenario='long'):
+    """Target aktual atau semester berikutnya; syarat mengikuti skenario."""
+    if skenario not in ('short', 'long'):
+        raise ValueError('Skenario tidak dikenal.')
     rows={int(r.periode):r for _,r in riwayat.iterrows()}
     if not rows: return []
     akhir=max(rows)
     hasil=[]
     for t in sorted(p+1 for p in rows):
-        if t-2 not in rows or t-1 not in rows: continue
+        if t-1 not in rows or (skenario == 'long' and t-2 not in rows): continue
         aktual=rows.get(t)
         # Jangan mengisi lubang historis dengan asumsi kenaikan kelas.
         if aktual is None and t != akhir+1: continue
@@ -60,24 +75,56 @@ def opsi_target(riwayat):
         hasil.append({'periode':t,'kelas':k,'semester':sem,'tahun':tahun,'historis':aktual is not None})
     return hasil
 
-def fitur_long(dua,satu,median,kolom=FITUR):
-    vals={}
-    for m in MAPEL:
-        v=np.array([dua[m],satu[m]],dtype=float)
-        valid=v[~np.isnan(v)]
-        vals.update({f'{m}_Last':valid[-1] if len(valid) else np.nan,
-                     f'{m}_Mean':valid.mean() if len(valid) else np.nan,
-                     f'{m}_Min':valid.min() if len(valid) else np.nan,
-                     f'{m}_Max':valid.max() if len(valid) else np.nan,
-                     f'{m}_Std':valid.std(ddof=1) if len(valid)>=2 else np.nan,
-                     f'{m}_Trend':v[1]-v[0] if len(valid)==2 else np.nan})
-    kelas=tingkat(satu['kelas'])
-    kosong=pd.isna(satu['ipas'])
-    vals['ipas_belum_diajarkan']=int(kosong and kelas in (1,2))
-    vals['ipas_kosong_lain']=int(kosong and kelas in (3,4,5,6))
-    X=pd.DataFrame([vals]).reindex(columns=kolom).fillna(pd.Series(median))
-    if X.isna().any().any() or not np.isfinite(X.to_numpy(dtype=float)).all(): raise ValueError('Fitur belum lengkap setelah imputasi median training.')
+def ambil_histori(riwayat, target, skenario='long'):
+    """Seluruh rapor aktual sebelum target; SHORT hanya mensyaratkan t-1."""
+    if skenario not in ('short', 'long'):
+        raise ValueError('Skenario tidak dikenal.')
+    t = int(target['periode'])
+    h = riwayat.loc[riwayat.periode < t].sort_values('periode').copy()
+    if h.periode.duplicated().any():
+        raise ValueError('Catatan periode ganda.')
+    wajib = {t-1} if skenario == 'short' else {t-2, t-1}
+    if not wajib.issubset(set(h.periode)):
+        raise ValueError('SHORT memerlukan semester t-1.' if skenario == 'short' else 'LONG memerlukan semester t-2 dan t-1.')
+    if 'id_siswa' in h and h.id_siswa.nunique() != 1:
+        raise ValueError('Riwayat harus berasal dari satu siswa.')
+    return h
+
+
+def fitur_prediksi(riwayat, target, skenario, median):
+    h = ambil_histori(riwayat, target, skenario)
+    satu = h.iloc[-1]
+    if skenario == 'short':
+        vals = {m: satu[m] for m in MAPEL}
+        kolom = FITUR_SHORT
+    elif skenario == 'long':
+        vals = {}
+        waktu = h.periode.to_numpy(dtype=float)
+        for m in MAPEL:
+            v = h[m].to_numpy(dtype=float)
+            mask = ~np.isnan(v)
+            valid, waktu_valid = v[mask], waktu[mask]
+            vals.update({
+                f'{m}_Last': float(valid[-1]) if len(valid) else np.nan,
+                f'{m}_Mean': float(valid.mean()) if len(valid) else np.nan,
+                f'{m}_Min': float(valid.min()) if len(valid) else np.nan,
+                f'{m}_Max': float(valid.max()) if len(valid) else np.nan,
+                f'{m}_Std': float(valid.std(ddof=1)) if len(valid) >= 2 else np.nan,
+                f'{m}_Trend': float(np.polyfit(waktu_valid-waktu_valid[0], valid, 1)[0]) if len(valid) >= 2 else np.nan,
+            })
+        kolom = FITUR_LONG
+    else:
+        raise ValueError('Skenario tidak dikenal.')
+    # Cell 28: penanda IPAS dari nilai semester terakhir, sebelum imputasi.
+    kelas = tingkat(satu['kelas'])
+    kosong = pd.isna(satu['ipas'])
+    vals['ipas_belum_diajarkan'] = int(kosong and kelas in (1,2))
+    vals['ipas_kosong_lain'] = int(kosong and kelas in (3,4,5,6))
+    X = pd.DataFrame([vals], columns=kolom).fillna(pd.Series(median))
+    if not np.isfinite(X.to_numpy(dtype=float)).all():
+        raise ValueError('Fitur belum lengkap setelah imputasi median training.')
     return X
+
 
 def label(nilai,acuan):
     if pd.isna(nilai) or pd.isna(acuan): return 'Tidak tersedia'
@@ -96,54 +143,25 @@ def hitung_profil(nilai,kelas,sem,acuan):
         hasil.append({'Kategori':kat,'Nilai Prediksi':skor,'Nilai Acuan':ref,'Batas Unggul':ref+5,'Label':label(skor,ref)})
     return pd.DataFrame(hasil)
 
-def prediksi(riwayat,target,bundle):
-    t=target['periode']
-    rows=riwayat.set_index('periode')
-    X=fitur_long(rows.loc[t-2],rows.loc[t-1],bundle['median_long'],bundle['fitur'])
-    hasil={m:float(bundle['models'][m].predict(X)[0]) for m in MAPEL if not (m=='ipas' and target['kelas']<=2)}
-    if target['kelas']<=2: hasil['ipas']=np.nan
-    return hasil,hitung_profil(hasil,target['kelas'],target['semester'],bundle['acuan_kategori'])
-
-
-def target_manual(kelas, semester, tahun_awal):
-    """Membentuk target dan dua semester pendahulu (asumsi naik kelas normal)."""
-    kelas, semester, tahun_awal = int(kelas), int(semester), int(tahun_awal)
-    if not 2 <= kelas <= 6 or semester not in (1, 2):
-        raise ValueError('Long History memerlukan dua semester sebelumnya; target kelas 2–6.')
-    t = tahun_awal * 2 + semester
-    target = dict(periode=t, kelas=kelas, semester=semester,
-                  tahun=f'{tahun_awal}/{tahun_awal+1}', historis=False)
-    rows = []
-    for offset in (2, 1):
-        p = t-offset
-        tahun, sem = periode_info(p)
-        k = kelas - (int(tahun.split('/')[0]) != tahun_awal)
-        rows.append(dict(periode=p, kelas=str(k), tingkat=k, semester=sem,
-                         tahun_ajaran=tahun, **{m:np.nan for m in MAPEL}))
-    return target, pd.DataFrame(rows)
-
-
-def riwayat_edit(prior, edited, manual=False):
-    """Salin nilai editor tanpa mengubah dataset; pertahankan metadata semester."""
-    out = prior.sort_values('periode').copy().reset_index(drop=True)
-    if len(out)!=2 or int(out.periode.iloc[1])-int(out.periode.iloc[0])!=1:
-        raise ValueError('Diperlukan tepat dua semester berurutan.')
-    for i, r in out.iterrows():
-        for m in MAPEL:
-            v = edited.loc[m, f'Semester {i+1}']
-            if m=='ipas' and tingkat(r.kelas)<=2:
-                out.at[i,m]=np.nan
-                continue
-            if pd.isna(v):
-                if manual and m!='ipas':
-                    raise ValueError(f'Isi {NAMA_MAPEL[m]} pada riwayat semester {i+1}.')
-                out.at[i,m]=np.nan
-                continue
-            v=float(v)
-            if not np.isfinite(v) or not 0<=v<=100:
-                raise ValueError(f'Nilai {NAMA_MAPEL[m]} harus 0–100.')
-            out.at[i,m]=v
-    return out
+def prediksi(riwayat, target, bundle, algoritma, skenario):
+    """Pilih sepuluh model mapel dari kombinasi yang dipilih, bukan model fallback."""
+    if (algoritma, skenario) not in KOMBINASI:
+        raise ValueError('Kombinasi model tidak dikenal.')
+    X = fitur_prediksi(riwayat, target, skenario, bundle['median'][skenario])
+    if list(X.columns) != list(bundle['fitur'][skenario]):
+        raise ValueError('Urutan fitur berbeda dengan model ekspor.')
+    models = bundle['models'][(algoritma, skenario)]
+    # Notebook melatih XGBoost menggunakan ndarray float32.
+    X_input = X.to_numpy(dtype=np.float32) if algoritma == 'XGBoost' else X
+    hasil = {}
+    for m in MAPEL:
+        if m == 'ipas' and target['kelas'] <= 2:
+            hasil[m] = np.nan
+            continue
+        hasil[m] = float(models[m].predict(X_input)[0])
+        if not np.isfinite(hasil[m]):
+            raise ValueError('Model menghasilkan nilai yang tidak valid.')
+    return hasil, hitung_profil(hasil, target['kelas'], target['semester'], bundle['acuan_kategori'])
 
 
 def acuan_mapel_target(bundle, kelas, semester, tabel=None):
@@ -175,8 +193,8 @@ def rincian_mapel(nilai, refs, kelas):
         for kat,ms in KATEGORI.items() for m in ms])
 
 
-def laporan_pdf(nama, target, profil, detail, sumber):
-    """Laporan satu halaman, nilai prediksi (bukan nilai rapor resmi)."""
+def laporan_pdf(kode_siswa, target, profil, detail, sumber, algoritma, skenario, jumlah_histori):
+    """Laporan nilai prediksi (bukan nilai rapor resmi)."""
     from io import BytesIO
     from xml.sax.saxutils import escape
     from reportlab.lib import colors
@@ -184,6 +202,8 @@ def laporan_pdf(nama, target, profil, detail, sumber):
     from reportlab.lib.enums import TA_CENTER
     from reportlab.lib.pagesizes import A4
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, KeepTogether
+    if not re.fullmatch(r'S\d{4}-\d{3,}', str(kode_siswa)):
+        raise ValueError('Format ID siswa harus seperti S2020-001.')
     buf=BytesIO()
     doc=SimpleDocTemplate(buf,pagesize=A4,rightMargin=30,leftMargin=30,topMargin=28,bottomMargin=28)
     styles=getSampleStyleSheet()
@@ -195,17 +215,19 @@ def laporan_pdf(nama, target, profil, detail, sumber):
         commands=[('FONTNAME',(0,0),(-1,-1),'Helvetica'),('FONTSIZE',(0,0),(-1,-1),8.5),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('GRID',(0,0),(-1,-1),.35,colors.HexColor('#B6C4D4')),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]
         if header: commands += [('BACKGROUND',(0,0),(-1,0),colors.HexColor(header)),('FONTNAME',(0,0),(-1,0),'Helvetica-Bold')]
         t.setStyle(TableStyle(commands)); return t
-    story=[Paragraph('LAPORAN PREDIKSI PROFIL CAPAIAN AKADEMIK',heading),Paragraph('SDIT Ulil Albab | Random Forest - Long History',normal),Spacer(1,8)]
-    story.append(table([['Nama siswa',Paragraph(escape(str(nama)),normal)],['Kelas / semester',f"{target['kelas']} / {target['semester']}"],['Tahun ajaran',target['tahun']],['Sumber masukan',Paragraph(escape(sumber),normal)]],[125,410]))
+    story=[Paragraph('LAPORAN PREDIKSI PROFIL CAPAIAN AKADEMIK',heading),Paragraph(escape(f'SDIT Ulil Albab | {algoritma} - {skenario.title()} History'),normal),Spacer(1,8)]
+    story.append(table([['Kode siswa',Paragraph(escape(kode_siswa),normal)],['Kelas / semester',f"{target['kelas']} / {target['semester']}"],['Tahun ajaran',target['tahun']],['Sumber masukan',Paragraph(escape(sumber),normal)],['Jumlah histori',str(jumlah_histori)+' semester']],[125,410]))
     story.append(Spacer(1,9))
     palette={'Unggul':'#D6EBC8','Baik':'#F6EAC1','Perlu Pendampingan':'#F9D8CB','Tidak tersedia':'#E8EDF2'}
-    for kat in ['Literasi Bahasa','Numerasi','Sains','Motorik','Seni','Sosial']:
+    for no, kat in enumerate(URUTAN_KATEGORI, 1):
         r=profil.loc[profil.Kategori==kat].iloc[0]
-        header=table([[kat,r.Label,'Nilai: '+txt(r['Nilai Prediksi']),'Acuan: '+txt(r['Nilai Acuan'])]],[125,155,125,130],palette[r.Label])
-        rows=[['Mata pelajaran','Nilai prediksi','Acuan mapel']]
+        header=table([[f'{no}. {kat}',r.Label,'Nilai: '+txt(r['Nilai Prediksi']),'Acuan: '+txt(r['Nilai Acuan'])]],[125,155,125,130],palette[r.Label])
+        ada_aktual = 'Nilai Aktual' in detail.columns
+        rows=[['Mata pelajaran'] + (['Nilai aktual'] if ada_aktual else []) + ['Nilai prediksi','Acuan mapel']]
         for _,d in detail[detail.Kategori==kat].iterrows():
-            rows.append([d['Mata Pelajaran'],txt(d['Nilai Prediksi']),txt(d['Nilai Acuan Mapel'])])
-        story.append(KeepTogether([header,table(rows,[255,140,140],'#E8EEF5'),Spacer(1,5)]))
+            rows.append([d['Mata Pelajaran']] + ([txt(d['Nilai Aktual'])] if ada_aktual else []) + [txt(d['Nilai Prediksi']),txt(d['Nilai Acuan Mapel'])])
+        widths = [235,100,100,100] if ada_aktual else [255,140,140]
+        story.append(KeepTogether([header,table(rows,widths,'#E8EEF5'),Spacer(1,5)]))
     story += [Paragraph('<b>Aturan label:</b> Perlu Pendampingan: nilai di bawah acuan; Baik: acuan sampai acuan + 5 (inklusif); Unggul: di atas acuan + 5.',normal),Spacer(1,3),Paragraph('Acuan berasal dari data training menurut kelas dan semester target. Tanda (-) berarti tidak tersedia. Hasil prediksi hanya informasi pendukung guru, bukan nilai rapor resmi.',normal)]
     doc.build(story)
     return buf.getvalue()

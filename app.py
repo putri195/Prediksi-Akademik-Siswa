@@ -3,234 +3,302 @@ from io import BytesIO
 import hashlib
 import joblib
 import sklearn
+import xgboost
 import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
-from engine import MAPEL, NAMA_MAPEL, KATEGORI, FITUR, baca_rapor, opsi_target, prediksi, periode_info, target_manual, riwayat_edit, acuan_mapel_target, rincian_mapel, laporan_pdf
+from engine import (MAPEL, NAMA_MAPEL, KATEGORI, URUTAN_KATEGORI,
+                    ALGORITMA, KOMBINASI, VERSI_FITUR, FITUR_SHORT, FITUR_LONG,
+                    baca_rapor, opsi_target, ambil_histori, prediksi,
+                    acuan_mapel_target, rincian_mapel, laporan_pdf, hitung_profil)
 
-BASE=Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parent
+MODEL_PATH = BASE / 'model_6_skenario.joblib'
 st.set_page_config(page_title='Profil Capaian Akademik | SDIT Ulil Albab',page_icon='📘',layout='wide')
 st.markdown('''<style>
 .block-container{max-width:1150px;padding-top:2rem;padding-bottom:3rem}
 .hero{background:linear-gradient(110deg,#183A72,#2864BA);color:white;border-radius:18px;padding:28px 32px;margin-bottom:22px}
 .hero h1{color:white;font-size:2rem;margin:0 0 8px;padding:0}.hero p{color:#E6EEFF;margin:0;line-height:1.5}
-[data-testid="stMetric"]{border:1px solid #DDE6F4;border-radius:12px;padding:14px;background:#F7FAFF}
 </style>''',unsafe_allow_html=True)
 
 @st.cache_resource
-def muat_model(path,mtime):
-    b=joblib.load(path) # hanya artefak lokal tepercaya hasil ekspor sendiri
-    if b.get('schema')!=1 or b.get('algoritma')!='Random Forest' or b.get('skenario')!='long' or b.get('fitur')!=FITUR or set(b.get('models',{}))!=set(MAPEL):
-        raise ValueError('Artefak tidak cocok dengan model Random Forest Long History penelitian.')
-    if b['sklearn_version']!=sklearn.__version__:
-        raise ValueError(f"Versi scikit-learn model {b['sklearn_version']}, aplikasi {sklearn.__version__}. Samakan versi sebelum prediksi.")
+def muat_model(path, mtime):
+    b = joblib.load(path)  # hanya file lokal tepercaya dari notebook sendiri
+    if b.get('schema') != 2 or b.get('versi_fitur') != VERSI_FITUR:
+        raise ValueError('Gunakan ekspor enam skenario dari notebook Long History terbaru.')
+    if b.get('sklearn_version') != sklearn.__version__ or b.get('xgboost_version') != xgboost.__version__:
+        raise ValueError(f"Samakan versi pustaka: scikit-learn {b.get('sklearn_version')}, XGBoost {b.get('xgboost_version')}.")
+    if set(b['models']) != set(KOMBINASI):
+        raise ValueError('Enam kombinasi model belum lengkap.')
+    for skenario, fitur in [('short', FITUR_SHORT), ('long', FITUR_LONG)]:
+        if list(b['fitur'][skenario]) != fitur:
+            raise ValueError('Urutan fitur tidak sesuai notebook.')
+        med = pd.Series(b['median'][skenario]).reindex(fitur[:-2])
+        if not np.isfinite(med.to_numpy(dtype=float)).all():
+            raise ValueError('Median data pelatihan tidak lengkap.')
+    for (alg, skenario), models in b['models'].items():
+        fitur = b['fitur'][skenario]
+        if set(models) != set(MAPEL):
+            raise ValueError('Model per mata pelajaran tidak lengkap.')
+        for model in models.values():
+            if model.n_features_in_ != len(fitur):
+                raise ValueError('Jumlah fitur model tidak sesuai.')
+            if alg != 'XGBoost' and list(model.feature_names_in_) != fitur:
+                raise ValueError('Nama fitur model tidak sesuai.')
     return b
+
+
+def nama_model(kombinasi):
+    return f'{kombinasi[0]} – {kombinasi[1].upper()}'
+
+
+def format_nilai(v):
+    return f'{v:.2f}' if pd.notna(v) else '—'
+
+
+def tabel_nilai(df):
+    st.dataframe(df, hide_index=True, use_container_width=True,
+                 column_config={c: st.column_config.NumberColumn(c, format='%.2f')
+                                for c in df.columns if c in ('Nilai Aktual','Nilai Prediksi','Nilai Acuan Mapel','Selisih Absolut')})
+
 
 with st.sidebar:
     st.markdown('## 📘 Akademik SDIT')
     st.caption('Sistem pendukung pemantauan akademik')
-    menu=st.radio('Navigasi',['Beranda','Prediksi Akademik'],label_visibility='collapsed')
+    menu = st.radio('Navigasi', ['Beranda', 'Prediksi Akademik'], label_visibility='collapsed')
     st.divider()
-    st.markdown('**Random Forest · Long History**')
+    st.markdown('**6 kombinasi model prediksi**')
+    st.caption('Model pilihan penelitian: Random Forest LONG')
     st.caption('Penelitian Putri Qurratu Aini · Universitas Trunojoyo Madura')
     st.caption('Penggunaan terbatas untuk pihak sekolah yang berwenang.')
 
-if menu=='Beranda':
-    st.markdown('<div class="hero"><h1>Sistem Prediksi Profil Capaian Akademik Siswa</h1><p>SDIT Ulil Albab • Prediksi nilai rapor semester berikutnya berdasarkan dua semester riwayat akademik.</p></div>',unsafe_allow_html=True)
-    st.subheader('Model terbaik: Random Forest Regression')
-    st.write('Model dipilih berdasarkan rata-rata MAE validation terendah (2,8991) dari enam kombinasi Decision Tree, Random Forest, dan XGBoost pada skenario Short dan Long History. Skenario Long History menggunakan 60 fitur statistik dan dua penanda kondisi IPAS, dengan satu model regresi untuk setiap mata pelajaran.')
-    st.caption('Hasil evaluasi penelitian pada test set (bukan pengukuran ulang data yang diunggah).')
-    cols=st.columns(4)
-    for c,(judul,nilai) in zip(cols,[('MAE','2,9179'),('RMSE','3,8666'),('R²','0,6257'),('Kesesuaian profil','74,13%')]): c.metric(judul,nilai)
-    st.caption('Kesesuaian profil: 599 dari 808 pasangan label kategori valid. Kesesuaian label mata pelajaran: 71,58% (1.376 pasangan valid).')
-    data=pd.DataFrame([('Random Forest – Long',2.8991,2.9179),('XGBoost – Long',2.9893,2.9837),('Random Forest – Short',3.0721,3.0610),('XGBoost – Short',3.1243,3.0932),('Decision Tree – Short',3.4010,3.4439),('Decision Tree – Long',3.4266,3.3842)],columns=['Model','Validation','Testing'])
+if menu == 'Beranda':
+    st.markdown('<div class="hero"><h1>Sistem Prediksi Profil Capaian Akademik Siswa</h1><p>SDIT Ulil Albab • Prediksi nilai rapor semester berikutnya menggunakan riwayat akademik aktual.</p></div>', unsafe_allow_html=True)
+    st.subheader('Model terbaik penelitian: Random Forest LONG')
+    st.write('Random Forest LONG dipilih berdasarkan rata-rata MAE validation terendah (2,9047) dari enam kombinasi algoritma dan skenario riwayat. Data penelitian mencakup tahun ajaran 2020/2021–2025/2026. Short History menggunakan satu semester terakhir; Long History menggunakan seluruh riwayat aktual sebelum target (2–11 semester pada data penelitian).')
+    for c, (judul, nilai) in zip(st.columns(3), [('Siswa unik','273'),('Pasangan prediksi','1.522'),('Kombinasi eksperimen','6')]):
+        c.metric(judul, nilai)
+    st.caption('Hasil evaluasi tersimpan pada Notebook 1 (14), bukan evaluasi ulang dataset yang diunggah. Pada aplikasi, SHORT juga dapat digunakan apabila hanya ada satu semester pendahulu; target tambahan ini di luar sampel perbandingan berpasangan notebook.')
+    for c, (judul, nilai) in zip(st.columns(4), [('MAE Testing','2,8983'),('RMSE Testing','3,8314'),('R² Testing','0,6317'),('Kesesuaian profil','75,62%')]):
+        c.metric(judul, nilai)
+    st.caption('Random Forest LONG: 611 dari 808 pasangan label kategori sesuai. Kesesuaian label mata pelajaran: 72,82% (1.002 dari 1.376 pasangan valid). Hasil kesesuaian tersebut bukan hasil semua model.')
+    data = pd.DataFrame([
+        ('Random Forest – LONG',2.9047,2.8983), ('XGBoost – LONG',3.0192,3.0072),
+        ('Random Forest – SHORT',3.0721,3.0610), ('XGBoost – SHORT',3.1243,3.0932),
+        ('Decision Tree – SHORT',3.4010,3.4439), ('Decision Tree – LONG',3.4850,3.4586)
+    ], columns=['Model','Validation','Testing'])
     st.subheader('Perbandingan kinerja model')
-    fig=px.bar(data.melt(id_vars='Model',var_name='Data',value_name='MAE'),x='MAE',y='Model',color='Data',barmode='group',orientation='h',color_discrete_sequence=['#1D4E92','#8BAEE3'],text_auto='.4f')
+    fig = px.bar(data.melt(id_vars='Model',var_name='Data',value_name='MAE'),x='MAE',y='Model',color='Data',barmode='group',orientation='h',color_discrete_sequence=['#1D4E92','#8BAEE3'],text_auto='.4f')
     fig.update_layout(height=390,yaxis={'categoryorder':'array','categoryarray':data.Model.tolist()[::-1]},legend_title_text='',margin=dict(l=10,r=15,t=10,b=10),xaxis_range=[0,4])
     st.plotly_chart(fig,use_container_width=True)
     st.subheader('Cara kerja sistem')
-    for c,(n,j,d) in zip(st.columns(4),[('01','Riwayat akademik','Dua semester berturut-turut.'),('02','Pembentukan fitur','Last, Mean, Min, Max, Std, Trend dan penanda IPAS.'),('03','Prediksi nilai','Sepuluh Random Forest per mata pelajaran.'),('04','Profil capaian','Enam kategori dengan label berbasis acuan training.')]):
+    for c,(n,j,d) in zip(st.columns(4),[
+        ('01','Riwayat akademik','Satu semester terakhir (SHORT) atau seluruh histori sebelum target (LONG).'),
+        ('02','Pembentukan fitur','10 atau 60 fitur dasar, ditambah dua indikator IPAS. Median berasal dari data pelatihan.'),
+        ('03','Prediksi nilai','Pilih satu dari enam kombinasi; setiap kombinasi memiliki 10 model regresi.'),
+        ('04','Profil capaian','Enam kategori dengan label berdasarkan acuan data pelatihan.')]):
         with c:
             st.markdown(f'**{n} · {j}**'); st.write(d)
     st.subheader('Kategori capaian akademik')
-    st.dataframe(pd.DataFrame([{'Kategori':k,'Mata pelajaran penyusun':', '.join(NAMA_MAPEL[m] for m in ms)} for k,ms in KATEGORI.items()]),hide_index=True,use_container_width=True)
+    st.dataframe(pd.DataFrame([{'Kategori':k,'Mata pelajaran penyusun':', '.join(NAMA_MAPEL[m] for m in KATEGORI[k])} for k in URUTAN_KATEGORI]),hide_index=True,use_container_width=True)
     st.info('Prediksi merupakan gambaran awal, bukan nilai rapor resmi atau dasar tunggal keputusan akademik. IPAS belum diajarkan pada kelas 1–2.')
     st.stop()
 
-st.markdown('<div class="hero"><h1>Prediksi Akademik</h1><p>Pilih siswa dan periode target untuk melihat estimasi nilai rapor dan profil capaian akademik.</p></div>',unsafe_allow_html=True)
-model_path=BASE/'model_rf_long_v172.joblib'
-if not model_path.is_file():
-    model_path=BASE/'model_rf_long.joblib'
-if not model_path.is_file():
-    st.warning('Model belum tersedia. Jalankan isi export_model.py sebagai cell terakhir notebook penelitian, lalu salin model_rf_long.joblib ke folder aplikasi. Panduan lengkap tersedia di README.md.')
-    st.stop()
+st.markdown('<div class="hero"><h1>Prediksi Akademik</h1><p>Pilih kode siswa, periode target, dan model prediksi. Seluruh nilai bersumber dari rapor aktual dan tidak dapat diubah.</p></div>', unsafe_allow_html=True)
+local = BASE / 'data skripsi (2).xlsx'
+with st.expander('Sumber data rapor', expanded=not local.exists()):
+    upload = st.file_uploader('Unggah Excel rapor (format penelitian)', type=['xlsx'])
+    st.caption('Dataset lokal digunakan secara otomatis jika tidak ada unggahan. Nama siswa tidak ditampilkan. ID siswa mengikuti kode pada Excel.')
+if upload is None and not local.exists():
+    st.info('Letakkan Excel rapor di folder aplikasi atau unggah melalui menu di atas.'); st.stop()
 try:
-    bundle=muat_model(str(model_path),model_path.stat().st_mtime_ns)
-except Exception as e:
-    st.error(f'Model tidak dapat dimuat: {e}'); st.stop()
+    data_bytes = upload.getvalue() if upload is not None else local.read_bytes()
+    digest = hashlib.sha256(data_bytes).hexdigest()
+    if st.session_state.get('data_digest_id_siswa') != digest or 'rapor_id_siswa' not in st.session_state:
+        st.session_state['rapor_id_siswa'] = baca_rapor(BytesIO(data_bytes))
+        st.session_state['data_digest_id_siswa'] = digest
+        st.session_state.pop('rapor_anonim', None)
+        st.session_state.pop('data_digest', None)
+        st.session_state.pop('hasil',None)
+    raw = st.session_state['rapor_id_siswa']
+except Exception:
+    st.error('Data tidak dapat dibaca. Periksa kolom wajib, format ID (contoh S2020-001), kelas, semester, tahun ajaran, nilai 0–100, IPAS kelas awal, dan catatan ganda.'); st.stop()
+if raw.empty:
+    st.warning('Dataset kosong.'); st.stop()
 
-st.subheader('1. Pilih siswa dan target')
-mode=st.radio('Sumber riwayat nilai',['Siswa dari dataset','Siswa baru / input manual'],horizontal=True)
-actual=pd.DataFrame()
-if mode=='Siswa dari dataset':
-    with st.expander('Sumber data rapor',expanded=not (BASE/'data skripsi (2).xlsx').exists()):
-        upload=st.file_uploader('Unggah Excel rapor (format penelitian)',type=['xlsx'])
-        st.caption('Dataset lokal otomatis digunakan jika tersedia.')
-    local=BASE/'data skripsi (2).xlsx'
-    if upload is None and not local.exists():
-        st.info('Unggah dataset atau gunakan mode input manual.'); st.stop()
-    try:
-        data_bytes=upload.getvalue() if upload is not None else local.read_bytes()
-        digest=hashlib.sha256(data_bytes).hexdigest()
-        if st.session_state.get('data_digest')!=digest:
-            st.session_state['rapor']=baca_rapor(BytesIO(data_bytes))
-            st.session_state['data_digest']=digest
-        raw=st.session_state['rapor']
-    except Exception as e:
-        st.error(f'Data tidak dapat dibaca: {e}'); st.stop()
-    if raw.empty: st.warning('Dataset kosong.'); st.stop()
-    latest=raw.groupby('id_siswa',sort=False).tail(1).copy()
-    latest['display']=latest.apply(lambda r: f"{r.nama_siswa if pd.notna(r.nama_siswa) and r.nama_siswa else 'Nama tidak tersedia'} — {r.id_siswa}",axis=1)
-    names=latest.sort_values('display').set_index('id_siswa')['display'].to_dict()
-    sid=st.selectbox('Nama siswa',list(names),format_func=names.get,key='siswa_'+digest)
-    hist=raw[raw.id_siswa==sid].copy()
-    nama=str(hist.iloc[-1].nama_siswa) if pd.notna(hist.iloc[-1].nama_siswa) else names[sid]
-    opts=opsi_target(hist)
-    if not opts:
-        st.warning('Tidak ada dua semester berurutan untuk target hingga kelas 6 semester 2. Gunakan input manual bila memiliki riwayat lain.'); st.stop()
-    left,right=st.columns(2)
-    kelas=left.selectbox('Kelas target',sorted({o['kelas'] for o in opts}),key=f'kelas_{digest}_{sid}')
-    filtered=[o for o in opts if o['kelas']==kelas]
-    sem=right.selectbox('Semester target',sorted({o['semester'] for o in filtered}),key=f'sem_{digest}_{sid}_{kelas}')
-    periods={o['periode']:o for o in filtered if o['semester']==sem}
-    t=st.selectbox('Tahun ajaran target',list(periods),format_func=lambda p: periods[p]['tahun']+(' (historis)' if periods[p]['historis'] else ' (semester berikutnya)'),key=f'periode_{digest}_{sid}_{kelas}_{sem}')
-    target=periods[t]
-    prior=hist[hist.periode.isin([t-2,t-1])].sort_values('periode')
-    actual=hist[hist.periode==t]
-    identity=(mode,digest,str(sid),t)
-    st.caption('Nilai riwayat diisi otomatis; kamu dapat mengubahnya tanpa mengubah Excel asli. Nilai target aktual tidak pernah menjadi input.')
+st.subheader('1. Pilih siswa')
+sid = st.selectbox('Kode siswa', sorted(raw.id_siswa.unique()), key='id_siswa_'+digest)
+hist = raw.loc[raw.id_siswa == sid].sort_values('periode').copy()
+st.caption('Kode siswa mengikuti kolom id_siswa pada Excel (contoh: S2020-001), tanpa menampilkan nama siswa.')
+
+st.subheader('2. Pilih model dan target prediksi')
+algoritma, skenario = st.selectbox('Model prediksi', KOMBINASI,
+    index=KOMBINASI.index(('Random Forest','long')), format_func=nama_model,
+    key='pilihan_model_prediksi')
+st.caption('SHORT: satu semester tepat sebelum target (t−1).' if skenario == 'short'
+           else 'LONG: seluruh riwayat sebelum target, dengan catatan t−2 dan t−1 wajib tersedia.')
+opts = opsi_target(hist, skenario)
+if not opts:
+    st.warning('Tidak ada target dengan satu semester pendahulu yang tersedia.' if skenario == 'short'
+               else 'Tidak ada target dengan dua semester pendahulu berurutan. Coba pilih model SHORT.')
+    st.stop()
+# Pisahkan state pilihan setiap skenario agar kelas/semester lama tidak terbawa.
+prefix = f'{digest}_{sid}_{skenario}'
+a,b,c = st.columns(3)
+kelas = a.selectbox('Kelas target', sorted({o['kelas'] for o in opts}), key=f'kelas_{prefix}')
+filtered = [o for o in opts if o['kelas'] == kelas]
+sem = b.selectbox('Semester target', sorted({o['semester'] for o in filtered}), key=f'sem_{prefix}_{kelas}')
+periods = {o['periode']:o for o in filtered if o['semester'] == sem}
+t = c.selectbox('Tahun ajaran target', list(periods), format_func=lambda p: periods[p]['tahun']+(' (historis)' if periods[p]['historis'] else ' (berikutnya)'), key=f'target_{prefix}_{kelas}_{sem}')
+target = periods[t]
+history = ambil_histori(hist, target, skenario)
+prior = history.tail(1) if skenario == 'short' else history
+jumlah_histori = len(prior)
+a,b = st.columns(2)
+a.metric('Jumlah histori yang tersedia', len(history))
+b.metric('Jumlah histori yang digunakan', jumlah_histori)
+st.caption(f'{skenario.upper()} menggunakan {jumlah_histori} semester sebelum target, dengan {12 if skenario == "short" else 62} fitur akhir. Nilai target maupun semester setelahnya tidak menjadi masukan.')
+with st.expander('Periode yang digunakan sebagai masukan', expanded=False):
+    for r in prior.itertuples(index=False):
+        st.write(f'Kelas {r.kelas} · Semester {r.semester} · {r.tahun_ajaran}')
+    st.divider()
+    st.markdown('**Lihat nilai aktual historis**')
+    st.caption('Pilih satu periode sebelum target. Nilai tidak dapat diedit. Periode yang bukan masukan model ditandai.')
+    periode_input = set(prior.periode)
+    periode_labels = {int(r.periode): f'Kelas {r.kelas} · Semester {r.semester} · {r.tahun_ajaran}' +
+                       (' — Masukan model' if r.periode in periode_input else ' — Bukan masukan SHORT')
+                       for r in history.itertuples(index=False)}
+    lihat = st.selectbox('Kelas dan semester historis', list(periode_labels), index=None,
+        placeholder='Pilih kelas dan semester untuk membuka nilai', format_func=periode_labels.get,
+        key=f'lihat_historis_{prefix}_{t}')
+    if lihat is not None:
+        r = history.loc[history.periode == lihat].iloc[0]
+        st.markdown(f'**Nilai aktual — {periode_labels[lihat]}**')
+        tabel_nilai(pd.DataFrame({'Mata Pelajaran':[NAMA_MAPEL[m] for m in MAPEL], 'Nilai Aktual':[r[m] for m in MAPEL]}))
+        if r.tingkat <= 2:
+            st.caption('IPAS belum diajarkan; nilai kosong bukan nol.')
+if target['historis']:
+    st.info('Prediksi retrospektif. Nilai aktual target hanya ditampilkan sebagai pembanding setelah prediksi, bukan sebagai fitur. Hasil per siswa ini bukan evaluasi test set independen.')
 else:
-    nama=st.text_input('Nama siswa')
-    a,b,c=st.columns(3)
-    kelas=a.selectbox('Kelas target',[2,3,4,5,6],index=2)
-    sem=b.selectbox('Semester target',[1,2])
-    tahun=c.number_input('Tahun awal ajaran target',min_value=2000,max_value=2100,value=2026,step=1)
-    target,prior=target_manual(kelas,sem,tahun)
-    t=target['periode']
-    identity=(mode,t,kelas)
-    st.caption('Masukkan dua semester sebelumnya. Asumsi kenaikan kelas normal. Tidak membutuhkan nilai aktual semester target.')
-
-st.markdown('#### Riwayat nilai yang akan digunakan')
-prior=prior.reset_index(drop=True)
-# Tombol reset menggunakan key baru, bukan memodifikasi widget yang sudah dibuat.
-editor_id=hashlib.sha256(repr(identity).encode()).hexdigest()[:20]
-reset_key='reset_'+editor_id
-if st.button('Reset nilai ke awal',key='btn_'+editor_id):
-    st.session_state[reset_key]=st.session_state.get(reset_key,0)+1
-    st.session_state.pop('hasil',None)
-original=pd.DataFrame({f'Semester {i+1}':[float(prior.iloc[i][m]) if pd.notna(prior.iloc[i][m]) else np.nan for m in MAPEL] for i in range(2)},index=MAPEL)
-# Dua kolom numerik; nilai IPAS kelas 1–2 selalu tidak tersedia.
-for i in range(2):
-    r=prior.iloc[i]
-    if int(r.tingkat)<=2: original.loc['ipas',f'Semester {i+1}']=np.nan
-    st.caption(f"Riwayat {i+1}: Kelas {r.kelas}, semester {r.semester} • {r.tahun_ajaran}" + (' • IPAS belum diajarkan (abaikan isian IPAS kolom ini).' if int(r.tingkat)<=2 else ''))
-edit_df=original.rename(index=NAMA_MAPEL).rename_axis('Mata Pelajaran')
-edited=st.data_editor(edit_df,key=f'edit_{editor_id}_{st.session_state.get(reset_key,0)}',use_container_width=True,num_rows='fixed',disabled=['_index'],column_config={f'Semester {i+1}':st.column_config.NumberColumn(f'Kelas {prior.iloc[i].kelas} / Smt {prior.iloc[i].semester}',min_value=0,max_value=100,step=0.01,format='%.2f') for i in range(2)})
-edited=edited.rename(index={v:k for k,v in NAMA_MAPEL.items()})
+    st.info('Prediksi semester berikutnya menggunakan rapor aktual yang tersedia, dengan asumsi kenaikan kelas normal. Tidak menggunakan prediksi semester sebelumnya.')
+if skenario == 'short' and not {t-2, t-1}.issubset(set(history.periode)):
+    st.caption('Target ini dapat diprediksi dengan SHORT, tetapi tidak memenuhi syarat pasangan SHORT–LONG pada evaluasi notebook. Model tidak dilatih ulang.')
+if not MODEL_PATH.is_file():
+    st.warning('Model belum tersedia. Jalankan export_model.py sebagai cell terakhir Notebook 1 (14), lalu salin model_6_skenario.joblib ke folder aplikasi.'); st.stop()
 try:
-    input_hist=riwayat_edit(prior,edited,manual=False)
-except Exception as e:
+    mtime = MODEL_PATH.stat().st_mtime_ns
+    bundle = muat_model(str(MODEL_PATH), mtime)
+except ValueError as e:
     st.error(str(e)); st.stop()
-changed=not np.allclose(input_hist[MAPEL].to_numpy(float),original.T[MAPEL].to_numpy(float),equal_nan=True)
-sumber=('Input manual' if mode!='Siswa dari dataset' else ('Dataset (nilai riwayat diedit / simulasi)' if changed else 'Dataset (nilai riwayat asli)'))
-if changed and mode=='Siswa dari dataset': st.warning('Mode simulasi: nilai riwayat telah diubah. Hasil bukan evaluasi terhadap riwayat aktual.')
-if target['historis'] and not changed: st.info('Prediksi retrospektif; nilai semester target tidak masuk model. Ini bukan evaluasi test set independen.')
-key=(identity,nama,kelas,sem,hashlib.sha256(input_hist[MAPEL].to_numpy(float).tobytes()).hexdigest(),model_path.stat().st_mtime_ns)
-if st.button('Prediksi nilai akademik',type='primary',use_container_width=True):
+except Exception:
+    st.error('Model tidak dapat dimuat. Pastikan file ekspor tepercaya, lengkap, dan versi pustaka sesuai.'); st.stop()
+key = ('target_revisi_v1', digest, sid, t, algoritma, skenario, mtime)
+if st.button('Prediksi nilai akademik', type='primary', use_container_width=True):
     try:
-        if not nama.strip(): raise ValueError('Isi nama siswa terlebih dahulu.')
-        input_hist=riwayat_edit(prior,edited,manual=mode!='Siswa dari dataset')
         with st.spinner('Menghitung nilai dan profil capaian akademik...'):
-            nilai,profil=prediksi(input_hist,target,bundle)
-        st.session_state['hasil']=(key,nilai,profil)
-    except Exception as e:
-        st.session_state.pop('hasil',None); st.error(f'Prediksi gagal: {e}')
-result=st.session_state.get('hasil')
-if result is None or result[0]!=key:
-    st.caption('Klik tombol prediksi setelah mengisi atau mengubah nilai.')
-    st.stop()
-_,nilai,profil=result
-st.divider()
-st.subheader('2. Hasil prediksi nilai rapor')
-st.caption(f'{nama} · Kelas {kelas} semester {sem} · {target["tahun"]} · {sumber}')
-nilai_df=pd.DataFrame({'Mata Pelajaran':[NAMA_MAPEL[m] for m in MAPEL],'Nilai Prediksi':[nilai[m] for m in MAPEL]})
-st.metric('Rata-rata nilai prediksi (mapel tersedia)',f'{nilai_df["Nilai Prediksi"].mean():.2f}')
-if not actual.empty and not changed and st.checkbox('Tampilkan nilai aktual sebagai pembanding (jika tersedia)'):
-    nilai_df['Nilai Aktual']=[float(actual.iloc[0][m]) if not (m=='ipas' and kelas<=2) else np.nan for m in MAPEL]
-    nilai_df['Selisih Absolut']=(nilai_df['Nilai Aktual']-nilai_df['Nilai Prediksi']).abs()
-coltable,colchart=st.columns([1,1.3])
-with coltable:
-    st.dataframe(nilai_df,hide_index=True,use_container_width=True,column_config={k:st.column_config.NumberColumn(k,format='%.2f') for k in nilai_df.columns if k!='Mata Pelajaran'})
-with colchart:
-    chart=nilai_df.dropna(subset=['Nilai Prediksi'])
-    fig=px.bar(chart,x='Nilai Prediksi',y='Mata Pelajaran',orientation='h',text_auto='.2f',color_discrete_sequence=['#2864BA'])
-    fig.update_layout(height=400,yaxis={'autorange':'reversed'},xaxis_range=[0,100],margin=dict(l=5,r=15,t=5,b=5))
-    st.plotly_chart(fig,use_container_width=True)
-if kelas<=2: st.caption('IPAS belum diajarkan: nilai dan kategori Sains tidak tersedia, bukan nol.')
+            nilai, profil = prediksi(hist,target,bundle,algoritma,skenario)
+        st.session_state['hasil'] = (key,nilai,profil)
+    except Exception:
+        st.session_state.pop('hasil',None)
+        st.error('Prediksi gagal. Periksa kesesuaian model dan fitur dari notebook.')
+result = st.session_state.get('hasil')
+if result is None or result[0] != key:
+    st.caption('Klik Prediksi nilai akademik untuk kombinasi yang dipilih.'); st.stop()
+_, nilai, profil = result
+profil = profil.set_index('Kategori').reindex(URUTAN_KATEGORI).reset_index()
 
-st.subheader('3. Profil capaian akademik siswa')
-colors={'Unggul':'#147D64','Baik':'#2358AA','Perlu Pendampingan':'#B76A17','Tidak tersedia':'#738096'}
-for group in [profil.iloc[:3],profil.iloc[3:]]:
-    for col,(_,r) in zip(st.columns(3),group.iterrows()):
+st.divider()
+st.subheader('3. Hasil prediksi nilai rapor')
+sumber = 'Nilai aktual dari dataset (tanpa perubahan)'
+st.caption(f'{sid} · Kelas {kelas} semester {sem} · {target["tahun"]} · {nama_model((algoritma,skenario))} · {jumlah_histori} semester histori')
+nilai_df = pd.DataFrame({'Mata Pelajaran':[NAMA_MAPEL[m] for m in MAPEL],'Nilai Prediksi':[nilai[m] for m in MAPEL]})
+st.metric('Rata-rata nilai prediksi (mapel tersedia)',format_nilai(nilai_df['Nilai Prediksi'].mean()))
+# Nilai target aktual hanya digunakan setelah prediksi, untuk pembanding.
+actual = hist.loc[hist.periode == t]
+aktual_mapel = None
+if not actual.empty:
+    aktual_mapel = {m: float(actual.iloc[0][m]) if pd.notna(actual.iloc[0][m]) else np.nan for m in MAPEL}
+    if kelas <= 2:
+        aktual_mapel['ipas'] = np.nan
+    nilai_df['Nilai Aktual'] = [aktual_mapel[m] for m in MAPEL]
+    nilai_df['Selisih Absolut'] = (nilai_df['Nilai Prediksi'] - nilai_df['Nilai Aktual']).abs()
+    nilai_df = nilai_df[['Mata Pelajaran','Nilai Aktual','Nilai Prediksi','Selisih Absolut']]
+    st.caption('Nilai aktual di bawah adalah rapor pada semester target, bukan histori masukan.')
+else:
+    st.caption('Nilai aktual semester target belum tersedia. Hanya nilai prediksi yang ditampilkan.')
+# Tidak menampilkan grafik batang per mata pelajaran.
+tabel_nilai(nilai_df)
+if kelas <= 2: st.caption('IPAS belum diajarkan: nilai dan kategori Sains tidak tersedia, bukan nol.')
+
+if aktual_mapel is not None:
+    profil_aktual = hitung_profil(aktual_mapel, kelas, sem, bundle['acuan_kategori']).set_index('Kategori').reindex(URUTAN_KATEGORI)
+    profil['Nilai Aktual'] = profil_aktual['Nilai Prediksi'].to_numpy()
+    profil['Label Aktual'] = profil_aktual['Label'].to_numpy()
+if profil['Nilai Acuan'].isna().all():
+    st.warning('Nilai acuan pelatihan untuk kelas dan semester target belum tersedia. Prediksi numerik tetap dapat ditampilkan, tetapi label capaian tidak ditentukan. Tidak digunakan acuan dari data pengujian atau kelas lain.')
+elif (profil['Nilai Prediksi'].notna() & profil['Nilai Acuan'].isna()).any():
+    st.caption('Kategori yang belum mempunyai acuan pelatihan tidak diberi label.')
+
+st.subheader('4. Profil capaian akademik siswa')
+colors = {'Unggul':'#147D64','Baik':'#2358AA','Perlu Pendampingan':'#B76A17','Tidak tersedia':'#738096'}
+for start in (0,3):
+    for col,(_,r) in zip(st.columns(3),profil.iloc[start:start+3].iterrows()):
         with col:
             with st.container(border=True):
                 st.markdown(f'**{r["Kategori"]}**')
-                st.markdown(f'### {r["Nilai Prediksi"]:.2f}' if pd.notna(r['Nilai Prediksi']) else '### —')
-                st.markdown(f'<span style="font-weight:600;color:{colors[r["Label"]]}">{r["Label"]}</span>',unsafe_allow_html=True)
-                st.caption(f'Acuan: {r["Nilai Acuan"]:.2f}' if pd.notna(r['Nilai Acuan']) else 'Acuan tidak tersedia')
-valid=profil.dropna(subset=['Nilai Prediksi']).copy()
-fig=go.Figure()
-# Bar chart avoids joining across structurally unavailable categories.
-fig.add_trace(go.Bar(x=valid.Kategori,y=valid['Nilai Prediksi'],name='Nilai prediksi',marker_color=[colors[l] for l in valid.Label],text=valid['Nilai Prediksi'].round(2),textposition='outside'))
-fig.add_trace(go.Scatter(x=valid.Kategori,y=valid['Nilai Acuan'],name='Nilai acuan training',mode='markers',marker=dict(color='#243B53',size=11,symbol='diamond')))
-fig.update_layout(height=370,yaxis_range=[0,105],yaxis_title='Nilai',legend=dict(orientation='h',y=1.13),margin=dict(t=40,b=20,l=10,r=10))
+                st.markdown(f'### {format_nilai(r["Nilai Prediksi"])}')
+                st.markdown(f'<span style="font-weight:600;color:{colors[r["Label"]]}">{r["Label"]}</span>', unsafe_allow_html=True)
+                st.caption(f'Acuan: {format_nilai(r["Nilai Acuan"])}')
+st.markdown('#### Perbandingan nilai prediksi dan nilai acuan per kategori')
+fig = go.Figure()
+seri_grafik = [('Nilai Prediksi','Nilai prediksi','#2864BA','solid'),('Nilai Acuan','Nilai acuan training','#B76A17','dash')]
+if aktual_mapel is not None:
+    seri_grafik.append(('Nilai Aktual','Nilai aktual target','#147D64','dot'))
+for col, nama, warna, dash in seri_grafik:
+    # Jangan menghubungkan titik ketika kategori tidak tersedia.
+    y = profil[col].where(profil['Nilai Prediksi'].notna()) if col == 'Nilai Acuan' else profil[col]
+    fig.add_trace(go.Scatter(x=profil.Kategori,y=y,mode='lines+markers',name=nama,
+                             line=dict(color=warna,width=3,dash=dash),marker=dict(size=8),connectgaps=False,
+                             hovertemplate='%{x}: %{y:.2f}<extra>%{fullData.name}</extra>'))
+fig.update_layout(height=390,yaxis=dict(range=[0,100],tickmode='array',tickvals=[0,50,100],fixedrange=True,title='Nilai'),xaxis=dict(title='Kategori capaian',categoryorder='array',categoryarray=URUTAN_KATEGORI),legend=dict(orientation='h',y=1.13),margin=dict(t=45,b=35,l=10,r=10))
 st.plotly_chart(fig,use_container_width=True)
-st.dataframe(profil,hide_index=True,use_container_width=True,column_config={k:st.column_config.NumberColumn(k,format='%.2f') for k in ['Nilai Prediksi','Nilai Acuan','Batas Unggul']})
-st.caption('Label dihitung dari nilai sebelum pembulatan: di bawah acuan = Perlu Pendampingan; acuan hingga acuan + 5 = Baik; lebih dari acuan + 5 = Unggul. Acuan berasal dari data aktual training sesuai kelas dan semester target.')
-st.info('Gunakan hasil ini sebagai informasi pendukung guru. Label prediksi bukan penilaian kemampuan tetap siswa dan tidak menggantikan evaluasi aktual.')
-x,y=st.columns(2)
-x.download_button('Unduh prediksi nilai (CSV)',nilai_df.to_csv(index=False).encode('utf-8-sig'),'prediksi_nilai.csv','text/csv',use_container_width=True)
-y.download_button('Unduh profil capaian (CSV)',profil.to_csv(index=False).encode('utf-8-sig'),'profil_capaian.csv','text/csv',use_container_width=True)
+st.caption('Skala tetap 0–100 dengan tanda 0, 50, dan 100. Garis membandingkan kategori pada satu semester target, bukan tren antarsemester. Nilai yang tidak tersedia tidak dihubungkan.')
+if ((profil['Nilai Prediksi'] < 0) | (profil['Nilai Prediksi'] > 100)).any():
+    st.warning('Ada prediksi kategori di luar 0–100. Nilai asli model tetap dipertahankan dalam rincian; grafik dibatasi pada skala 0–100.')
+# Tabel ringkasan prediksi dan acuan kategori dihapus dari layar.
+st.caption('Label dihitung sebelum pembulatan: di bawah acuan = Perlu Pendampingan; acuan hingga acuan + 5 = Baik; di atas acuan + 5 = Unggul. Acuan berasal dari data aktual training sesuai kelas dan semester target.')
+st.info('Hasil ini hanya informasi pendukung guru, bukan penilaian kemampuan tetap siswa atau pengganti rapor aktual.')
 
+# Semua unduhan memuat ID siswa dari Excel, periode, dan kombinasi model; tanpa nama siswa.
+def dengan_metadata(df):
+    return df.assign(Kode_Siswa=sid,Kelas_Target=kelas,Semester_Target=sem,Tahun_Ajaran_Target=target['tahun'],Algoritma=algoritma,Skenario=skenario.upper(),Jumlah_Histori=jumlah_histori)[['Kode_Siswa','Kelas_Target','Semester_Target','Tahun_Ajaran_Target','Algoritma','Skenario','Jumlah_Histori']+list(df.columns)]
+slug = f'{sid.replace(" ","_")}_{target["tahun"].replace("/","-")}_S{sem}_{algoritma.replace(" ","_")}_{skenario}'
+x,y = st.columns(2)
+x.download_button('Unduh prediksi nilai (CSV)',dengan_metadata(nilai_df).to_csv(index=False).encode('utf-8-sig'),f'prediksi_{slug}.csv','text/csv',use_container_width=True)
+y.download_button('Unduh profil capaian (CSV)',dengan_metadata(profil).to_csv(index=False).encode('utf-8-sig'),f'profil_{slug}.csv','text/csv',use_container_width=True)
 
-st.subheader('4. Rincian laporan per kategori')
-# CSV ini telah dihasilkan oleh Cell 60 notebook, bukan dihitung dari seluruh dataset.
-acuan_csv=next((p for p in [BASE/'nilai_acuan_per_mapel.csv',BASE/'hasil_skripsi'/'nilai_acuan_per_mapel.csv'] if p.is_file()),None)
-tabel=None
-if acuan_csv is not None:
-    try: tabel=pd.read_csv(acuan_csv,sep=';',decimal=',')
-    except Exception as e: st.warning(f'CSV acuan mapel tidak dapat dibaca: {e}')
-try: refs=acuan_mapel_target(bundle,kelas,sem,tabel)
-except Exception as e:
-    st.warning(f'Acuan mapel tidak dapat digunakan: {e}'); refs=acuan_mapel_target({'acuan_kategori':bundle['acuan_kategori']},kelas,sem)
-detail=rincian_mapel(nilai,refs,kelas)
-if any(pd.isna(refs[m]) for m in MAPEL if m!='ipas' or kelas>=3):
-    st.caption('Acuan per mapel yang belum tersedia ditampilkan kosong. Untuk melengkapinya, salin nilai_acuan_per_mapel.csv dari folder hasil_skripsi notebook ke folder aplikasi. Acuan kategori tetap memakai model asli.')
-for kat in ['Literasi Bahasa','Numerasi','Sains','Motorik','Seni','Sosial']:
-    r=profil.loc[profil.Kategori==kat].iloc[0]
+st.subheader('5. Rincian laporan per kategori profil capaian akademik siswa')
+refs = acuan_mapel_target(bundle,kelas,sem)
+detail = rincian_mapel(nilai,refs,kelas)
+if aktual_mapel is not None:
+    aktual_per_nama = {NAMA_MAPEL[m]: aktual_mapel[m] for m in MAPEL}
+    detail['Nilai Aktual'] = detail['Mata Pelajaran'].map(aktual_per_nama)
+for no,kat in enumerate(URUTAN_KATEGORI,1):
+    r = profil.loc[profil.Kategori==kat].iloc[0]
     with st.container(border=True):
-        st.markdown(f'**{kat}** · {r.Label}')
-        a,b=st.columns(2)
-        a.metric('Nilai kategori',f'{r["Nilai Prediksi"]:.2f}' if pd.notna(r['Nilai Prediksi']) else '—')
-        b.metric('Acuan kategori',f'{r["Nilai Acuan"]:.2f}' if pd.notna(r['Nilai Acuan']) else '—')
-        st.dataframe(detail.loc[detail.Kategori==kat,['Mata Pelajaran','Nilai Prediksi','Nilai Acuan Mapel','Label Mapel']],hide_index=True,use_container_width=True,column_config={k:st.column_config.NumberColumn(k,format='%.2f') for k in ['Nilai Prediksi','Nilai Acuan Mapel']})
+        st.markdown(f'**{no}. {kat}** · {r.Label}')
+        a,b = st.columns(2)
+        a.metric('Nilai kategori',format_nilai(r['Nilai Prediksi']))
+        b.metric('Acuan kategori',format_nilai(r['Nilai Acuan']))
+        kolom_detail = ['Mata Pelajaran'] + (['Nilai Aktual'] if aktual_mapel is not None else []) + ['Nilai Prediksi','Nilai Acuan Mapel','Label Mapel']
+        tabel_nilai(detail.loc[detail.Kategori==kat, kolom_detail])
 st.caption('Profil terdiri dari enam label kategori; penelitian tidak menetapkan satu label keseluruhan siswa.')
 try:
-    pdf=laporan_pdf(nama,target,profil,detail,sumber)
-    st.download_button('Unduh laporan prediksi (PDF)',pdf,'laporan_prediksi_akademik.pdf','application/pdf',type='primary',use_container_width=True)
+    pdf = laporan_pdf(sid,target,profil,detail,sumber,algoritma,skenario,jumlah_histori)
+    st.download_button('Unduh laporan prediksi (PDF)',pdf,f'laporan_{slug}.pdf','application/pdf',type='primary',use_container_width=True)
 except ImportError:
-    st.warning('Untuk unduh PDF, instal reportlab: python -m pip install reportlab')
-except Exception as e:
-    st.warning(f'PDF tidak dapat dibuat: {e}')
+    st.warning('Untuk unduh PDF, instal reportlab.')
+except Exception:
+    st.warning('PDF tidak dapat dibuat. Unduhan CSV tetap tersedia.')
