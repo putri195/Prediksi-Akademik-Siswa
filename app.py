@@ -21,6 +21,16 @@ st.markdown('''<style>
 .block-container{max-width:1150px;padding-top:2rem;padding-bottom:3rem}
 .hero{background:linear-gradient(110deg,#183A72,#2864BA);color:white;border-radius:18px;padding:28px 32px;margin-bottom:22px}
 .hero h1{color:white;font-size:2rem;margin:0 0 8px;padding:0}.hero p{color:#E6EEFF;margin:0;line-height:1.5}
+
+/* Tabel statis agar perataan dan garis konsisten, termasuk pada tema gelap. */
+.rapor-table-wrap{width:100%;overflow-x:auto;margin:0.5rem 0 1rem}
+.rapor-table-wrap table.rapor-table{width:100%;border-collapse:collapse!important;border:2px solid #475569!important;background:#ffffff!important;color:#172b46!important;font-size:0.95rem;line-height:1.45;margin:0!important}
+.rapor-table-wrap table.rapor-table th,.rapor-table-wrap table.rapor-table td{border:1.5px solid #64748b!important;padding:10px 12px!important;vertical-align:middle!important;text-align:center!important;color:#172b46!important}
+.rapor-table-wrap table.rapor-table thead th{background:#dce8f7!important;color:#183a72!important;font-weight:700!important;border-bottom:2px solid #475569!important}
+.rapor-table-wrap table.rapor-table tbody tr:nth-child(odd) td{background:#ffffff!important}
+.rapor-table-wrap table.rapor-table tbody tr:nth-child(even) td{background:#f1f5fa!important}
+.rapor-table-wrap table.rapor-table tbody td{font-weight:500!important;font-variant-numeric:tabular-nums}
+.rapor-table-wrap table.rapor-table th:first-child,.rapor-table-wrap table.rapor-table td:first-child{text-align:left!important}
 </style>''',unsafe_allow_html=True)
 
 @st.cache_resource
@@ -59,9 +69,18 @@ def format_nilai(v):
 
 
 def tabel_nilai(df):
-    st.dataframe(df, hide_index=True, use_container_width=True,
-                 column_config={c: st.column_config.NumberColumn(c, format='%.2f')
-                                for c in df.columns if c in ('Nilai Aktual','Nilai Prediksi','Nilai Acuan Mapel','Selisih Absolut')})
+    """Tabel baca-saja dengan nilai rata tengah dan garis pembatas yang jelas."""
+    # Salin data agar format tampilan tidak mengubah nilai asli atau unduhan CSV.
+    tampil = df.copy()
+    for c in tampil.columns:
+        if pd.api.types.is_numeric_dtype(tampil[c]):
+            tampil[c] = tampil[c].map(format_nilai)
+        else:
+            tampil[c] = tampil[c].fillna('—')
+    html = tampil.to_html(index=False, escape=True, border=0,
+                           classes='rapor-table', justify='center')
+    st.markdown('<div class="rapor-table-wrap">' + html + '</div>',
+                unsafe_allow_html=True)
 
 
 with st.sidebar:
@@ -102,7 +121,7 @@ if menu == 'Beranda':
         with c:
             st.markdown(f'**{n} · {j}**'); st.write(d)
     st.subheader('Kategori capaian akademik')
-    st.dataframe(pd.DataFrame([{'Kategori':k,'Mata pelajaran penyusun':', '.join(NAMA_MAPEL[m] for m in KATEGORI[k])} for k in URUTAN_KATEGORI]),hide_index=True,use_container_width=True)
+    tabel_nilai(pd.DataFrame([{'Kategori':k,'Mata pelajaran penyusun':', '.join(NAMA_MAPEL[m] for m in KATEGORI[k])} for k in URUTAN_KATEGORI]))
     st.info('Prediksi merupakan gambaran awal, bukan nilai rapor resmi atau dasar tunggal keputusan akademik. IPAS belum diajarkan pada kelas 1–2.')
     st.stop()
 
