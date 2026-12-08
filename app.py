@@ -265,7 +265,10 @@ try:
 except ValueError as e:
     st.error(str(e)); st.stop()
 except Exception:
-    st.error('Model tidak dapat dimuat. Pastikan file ekspor tepercaya, lengkap, dan versi pustaka sesuai.'); st.stop()
+    import logging
+    logging.exception("Gagal memuat model")
+    st.error("Model tidak dapat dimuat. Periksa Logs pada Manage app.")
+    st.stop()
 key = ('acuan_aktual_target_v4', digest, sid, t, algoritma, skenario, mtime)
 if st.button('Prediksi nilai akademik', type='primary', use_container_width=True):
     try:
