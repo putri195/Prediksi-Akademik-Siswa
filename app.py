@@ -11,7 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from engine import (MAPEL, NAMA_MAPEL, KATEGORI, URUTAN_KATEGORI,
                     ALGORITMA, KOMBINASI, VERSI_FITUR, FITUR_SHORT, FITUR_LONG,
-                    baca_rapor, opsi_target, ambil_histori, prediksi,
+                    baca_rapor, indeks_target, periode_info, validasi_acuan_aktual, ambil_histori, prediksi,
                     acuan_mapel_target, rincian_mapel, laporan_pdf, hitung_profil)
 
 BASE = Path(__file__).resolve().parent
@@ -57,6 +57,7 @@ def muat_model(path, mtime):
                 raise ValueError('Jumlah fitur model tidak sesuai.')
             if alg != 'XGBoost' and list(model.feature_names_in_) != fitur:
                 raise ValueError('Nama fitur model tidak sesuai.')
+    validasi_acuan_aktual(b)
     return b
 
 
@@ -73,7 +74,9 @@ def tabel_nilai(df):
     # Salin data agar format tampilan tidak mengubah nilai asli atau unduhan CSV.
     tampil = df.copy()
     for c in tampil.columns:
-        if pd.api.types.is_numeric_dtype(tampil[c]):
+        if pd.api.types.is_integer_dtype(tampil[c]):
+            tampil[c] = tampil[c].map(lambda v: str(v) if pd.notna(v) else '—')
+        elif pd.api.types.is_numeric_dtype(tampil[c]):
             tampil[c] = tampil[c].map(format_nilai)
         else:
             tampil[c] = tampil[c].fillna('—')
@@ -99,10 +102,10 @@ if menu == 'Beranda':
     st.write('Random Forest LONG dipilih berdasarkan rata-rata MAE validation terendah (2,9047) dari enam kombinasi algoritma dan skenario riwayat. Data penelitian mencakup tahun ajaran 2020/2021–2025/2026. Short History menggunakan satu semester terakhir; Long History menggunakan seluruh riwayat aktual sebelum target (2–11 semester pada data penelitian).')
     for c, (judul, nilai) in zip(st.columns(3), [('Siswa unik','273'),('Pasangan prediksi','1.522'),('Kombinasi eksperimen','6')]):
         c.metric(judul, nilai)
-    st.caption('Hasil evaluasi tersimpan pada Notebook 1 (14), bukan evaluasi ulang dataset yang diunggah. Pada aplikasi, SHORT juga dapat digunakan apabila hanya ada satu semester pendahulu; target tambahan ini di luar sampel perbandingan berpasangan notebook.')
-    for c, (judul, nilai) in zip(st.columns(4), [('MAE Testing','2,8983'),('RMSE Testing','3,8314'),('R² Testing','0,6317'),('Kesesuaian profil','75,62%')]):
+    st.caption('Hasil evaluasi tersimpan pada Notebook 1 (15), bukan evaluasi ulang dataset yang diunggah. Pada aplikasi, SHORT juga dapat digunakan apabila hanya ada satu semester pendahulu; target tambahan ini di luar sampel perbandingan berpasangan notebook.')
+    for c, (judul, nilai) in zip(st.columns(4), [('MAE Testing','2,8983'),('RMSE Testing','3,8314'),('R² Testing','0,6317'),('Kesesuaian profil','76,24%')]):
         c.metric(judul, nilai)
-    st.caption('Random Forest LONG: 611 dari 808 pasangan label kategori sesuai. Kesesuaian label mata pelajaran: 72,82% (1.002 dari 1.376 pasangan valid). Hasil kesesuaian tersebut bukan hasil semua model.')
+    st.caption('Random Forest LONG: 616 dari 808 pasangan label kategori sesuai. Kesesuaian label mata pelajaran: 73,47% (1.011 dari 1.376 pasangan valid). Hasil kesesuaian tersebut bukan hasil semua model.')
     data = pd.DataFrame([
         ('Random Forest – LONG',2.9047,2.8983), ('XGBoost – LONG',3.0192,3.0072),
         ('Random Forest – SHORT',3.0721,3.0610), ('XGBoost – SHORT',3.1243,3.0932),
@@ -112,12 +115,19 @@ if menu == 'Beranda':
     fig = px.bar(data.melt(id_vars='Model',var_name='Data',value_name='MAE'),x='MAE',y='Model',color='Data',barmode='group',orientation='h',color_discrete_sequence=['#1D4E92','#8BAEE3'],text_auto='.4f')
     fig.update_layout(height=390,yaxis={'categoryorder':'array','categoryarray':data.Model.tolist()[::-1]},legend_title_text='',margin=dict(l=10,r=15,t=10,b=10),xaxis_range=[0,4])
     st.plotly_chart(fig,use_container_width=True)
+    st.subheader('Kesesuaian label per kategori')
+    tabel_nilai(pd.DataFrame([
+        ('Literasi Bahasa',142,121,'85,21%'), ('Numerasi',142,111,'78,17%'),
+        ('Sains',98,64,'65,31%'), ('Motorik',142,96,'67,61%'),
+        ('Seni',142,112,'78,87%'), ('Sosial',142,112,'78,87%')
+    ], columns=['Kategori','Jumlah Valid','Jumlah Sesuai','Kesesuaian']))
+    st.caption('Acuan empiris berasal dari 2.199 catatan rapor aktual milik 337 siswa, digabung lintas tahun ajaran menurut tingkat kelas dan semester. Acuan mencakup data aktual pengujian, sehingga kesesuaian label bukan evaluasi dengan acuan independen. Evaluasi regresi tetap menggunakan pembagian data penelitian.')
     st.subheader('Cara kerja sistem')
     for c,(n,j,d) in zip(st.columns(4),[
         ('01','Riwayat akademik','Satu semester terakhir (SHORT) atau seluruh histori sebelum target (LONG).'),
         ('02','Pembentukan fitur','10 atau 60 fitur dasar, ditambah dua indikator IPAS. Median berasal dari data pelatihan.'),
         ('03','Prediksi nilai','Pilih satu dari enam kombinasi; setiap kombinasi memiliki 10 model regresi.'),
-        ('04','Profil capaian','Enam kategori dengan label berdasarkan acuan data pelatihan.')]):
+        ('04','Profil capaian','Enam kategori dengan label berdasarkan seluruh rapor aktual, dikelompokkan menurut kelas dan semester.')]):
         with c:
             st.markdown(f'**{n} · {j}**'); st.write(d)
     st.subheader('Kategori capaian akademik')
@@ -125,11 +135,11 @@ if menu == 'Beranda':
     st.info('Prediksi merupakan gambaran awal, bukan nilai rapor resmi atau dasar tunggal keputusan akademik. IPAS belum diajarkan pada kelas 1–2.')
     st.stop()
 
-st.markdown('<div class="hero"><h1>Prediksi Akademik</h1><p>Pilih kode siswa, periode target, dan model prediksi. Seluruh nilai bersumber dari rapor aktual dan tidak dapat diubah.</p></div>', unsafe_allow_html=True)
+st.markdown('<div class="hero"><h1>Prediksi Akademik</h1><p>Pilih tahun ajaran target terlebih dahulu, kemudian kelas, semester, model prediksi, dan ID siswa yang memenuhi syarat. Seluruh nilai bersumber dari rapor aktual dan tidak dapat diubah.</p></div>', unsafe_allow_html=True)
 local = BASE / 'data skripsi (2).xlsx'
 with st.expander('Sumber data rapor', expanded=not local.exists()):
     upload = st.file_uploader('Unggah Excel rapor (format penelitian)', type=['xlsx'])
-    st.caption('Dataset lokal digunakan secara otomatis jika tidak ada unggahan. Nama siswa tidak ditampilkan. ID siswa mengikuti kode pada Excel.')
+    st.caption('Dataset lokal digunakan otomatis jika tidak ada unggahan. Nama siswa tidak ditampilkan. Acuan tetap menggunakan seluruh rapor aktual penelitian yang tersimpan dalam ekspor Notebook 1 (15).')
 if upload is None and not local.exists():
     st.info('Letakkan Excel rapor di folder aplikasi atau unggah melalui menu di atas.'); st.stop()
 try:
@@ -137,6 +147,7 @@ try:
     digest = hashlib.sha256(data_bytes).hexdigest()
     if st.session_state.get('data_digest_id_siswa') != digest or 'rapor_id_siswa' not in st.session_state:
         st.session_state['rapor_id_siswa'] = baca_rapor(BytesIO(data_bytes))
+        st.session_state['indeks_target_v3'] = indeks_target(st.session_state['rapor_id_siswa'])
         st.session_state['data_digest_id_siswa'] = digest
         st.session_state.pop('rapor_anonim', None)
         st.session_state.pop('data_digest', None)
@@ -147,31 +158,73 @@ except Exception:
 if raw.empty:
     st.warning('Dataset kosong.'); st.stop()
 
-st.subheader('1. Pilih siswa')
-sid = st.selectbox('Kode siswa', sorted(raw.id_siswa.unique()), key='id_siswa_'+digest)
-hist = raw.loc[raw.id_siswa == sid].sort_values('periode').copy()
-st.caption('Kode siswa mengikuti kolom id_siswa pada Excel (contoh: S2020-001), tanpa menampilkan nama siswa.')
+st.subheader('1. Pilih periode target prediksi')
+# Semua pilihan target dihimpun dari siswa yang memiliki minimal t-1.
+# Model dipilih setelah tiga atribut target, lalu ID difilter sesuai skenario.
+if 'indeks_target_v3' not in st.session_state:
+    st.session_state['indeks_target_v3'] = indeks_target(raw)
+idx = st.session_state['indeks_target_v3']
+if not idx:
+    st.warning('Tidak ada siswa dengan riwayat semester tepat sebelum target.'); st.stop()
+# Tahun ajaran dipilih terlebih dahulu. Gunakan tahun awal periode akademik,
+# bukan tahun angkatan dalam ID siswa.
+tahun_opsi = sorted({(int(k[2])-1)//2 for k in idx})
+tahun_awal = st.selectbox('Tahun ajaran target', tahun_opsi, index=None,
+    placeholder='Pilih tahun ajaran', format_func=lambda y: f'{y}/{y+1}',
+    key=f'tahun_target_v5_{digest}')
+if tahun_awal is None:
+    st.caption('Pilih tahun ajaran target terlebih dahulu.'); st.stop()
 
-st.subheader('2. Pilih model dan target prediksi')
-algoritma, skenario = st.selectbox('Model prediksi', KOMBINASI,
-    index=KOMBINASI.index(('Random Forest','long')), format_func=nama_model,
-    key='pilihan_model_prediksi')
-st.caption('SHORT: satu semester tepat sebelum target (t−1).' if skenario == 'short'
-           else 'LONG: seluruh riwayat sebelum target, dengan catatan t−2 dan t−1 wajib tersedia.')
-opts = opsi_target(hist, skenario)
-if not opts:
-    st.warning('Tidak ada target dengan satu semester pendahulu yang tersedia.' if skenario == 'short'
-               else 'Tidak ada target dengan dua semester pendahulu berurutan. Coba pilih model SHORT.')
+# Kelas baru ditampilkan setelah tahun ajaran dipilih.
+kelas_opsi = sorted({k[0] for k in idx if (int(k[2])-1)//2 == tahun_awal})
+kelas = st.selectbox('Kelas target', kelas_opsi, index=None,
+    placeholder='Pilih kelas', format_func=lambda v: f'Kelas {v}',
+    key=f'kelas_target_v5_{digest}_{tahun_awal}')
+if kelas is None:
+    st.caption('Pilih kelas target.'); st.stop()
+
+# Semester baru ditampilkan setelah kelas dipilih.
+sem_opsi = sorted({k[1] for k in idx if k[0] == kelas and (int(k[2])-1)//2 == tahun_awal})
+sem = st.selectbox('Semester target', sem_opsi, index=None,
+    placeholder='Pilih semester', format_func=lambda v: f'Semester {v}',
+    key=f'sem_target_v5_{digest}_{tahun_awal}_{kelas}')
+if sem is None:
+    st.caption('Pilih semester target.'); st.stop()
+t = int(tahun_awal)*2 + int(sem)
+calon = idx[(kelas,sem,t)]
+# Filter berdasarkan riwayat aktual seluruh siswa dalam dataset, bukan split eksperimen.
+calon_short = {sid: d for sid, d in calon.items() if 'short' in d['skenario']}
+calon_long = {sid: d for sid, d in calon.items() if 'long' in d['skenario']}
+st.caption(f'{len(calon_short)} siswa memenuhi syarat SHORT; {len(calon_long)} siswa memenuhi syarat LONG.')
+
+st.subheader('2. Pilih model prediksi')
+# Enam kombinasi ditampilkan apabila kedua skenario mempunyai siswa yang memenuhi syarat.
+# Jika tidak ada siswa dengan t−2 dan t−1, hanya tiga model SHORT yang tersedia.
+kandidat_skenario = {'short': calon_short, 'long': calon_long}
+kombinasi = [k for k in KOMBINASI if kandidat_skenario[k[1]]]
+pilihan_model = st.selectbox('Model prediksi', kombinasi,
+    index=None, placeholder='Pilih model prediksi', format_func=nama_model,
+    key=f'model_target_v5_{digest}_{kelas}_{sem}_{t}')
+st.caption('SHORT memerlukan catatan semester t−1. LONG memerlukan catatan t−2 dan t−1, kemudian menggunakan seluruh histori aktual sebelum target.')
+if not calon_long:
+    st.info('Tidak ada siswa dengan dua semester pendahulu berurutan pada target ini. Tiga model SHORT tetap tersedia.')
+if pilihan_model is None:
     st.stop()
-# Pisahkan state pilihan setiap skenario agar kelas/semester lama tidak terbawa.
+algoritma, skenario = pilihan_model
+calon_terfilter = kandidat_skenario[skenario]
+
+st.subheader('3. Pilih siswa')
+# Key mencakup target dan model, sehingga pilihan ID lama tidak terbawa saat filter berubah.
+sid = st.selectbox('ID siswa', sorted(calon_terfilter), index=None, placeholder='Pilih ID siswa',
+    key=f'id_target_v5_{digest}_{kelas}_{sem}_{t}_{algoritma}_{skenario}')
+st.caption(f'{len(calon_terfilter)} siswa memenuhi persyaratan model {nama_model(pilihan_model)}. Daftar berasal dari seluruh ID pada Excel, termasuk angkatan lama. Nama siswa tidak ditampilkan.')
+if skenario == 'short':
+    st.caption('Siswa dengan hanya satu semester pendahulu tetap dapat dipilih. Siswa dengan histori lebih panjang juga dapat menggunakan SHORT.')
+if sid is None:
+    st.stop()
+hist = raw.loc[raw.id_siswa == sid].sort_values('periode').copy()
+target = calon_terfilter[sid]['target']
 prefix = f'{digest}_{sid}_{skenario}'
-a,b,c = st.columns(3)
-kelas = a.selectbox('Kelas target', sorted({o['kelas'] for o in opts}), key=f'kelas_{prefix}')
-filtered = [o for o in opts if o['kelas'] == kelas]
-sem = b.selectbox('Semester target', sorted({o['semester'] for o in filtered}), key=f'sem_{prefix}_{kelas}')
-periods = {o['periode']:o for o in filtered if o['semester'] == sem}
-t = c.selectbox('Tahun ajaran target', list(periods), format_func=lambda p: periods[p]['tahun']+(' (historis)' if periods[p]['historis'] else ' (berikutnya)'), key=f'target_{prefix}_{kelas}_{sem}')
-target = periods[t]
 history = ambil_histori(hist, target, skenario)
 prior = history.tail(1) if skenario == 'short' else history
 jumlah_histori = len(prior)
@@ -205,7 +258,7 @@ else:
 if skenario == 'short' and not {t-2, t-1}.issubset(set(history.periode)):
     st.caption('Target ini dapat diprediksi dengan SHORT, tetapi tidak memenuhi syarat pasangan SHORT–LONG pada evaluasi notebook. Model tidak dilatih ulang.')
 if not MODEL_PATH.is_file():
-    st.warning('Model belum tersedia. Jalankan export_model.py sebagai cell terakhir Notebook 1 (14), lalu salin model_6_skenario.joblib ke folder aplikasi.'); st.stop()
+    st.warning('Model belum tersedia. Salin model_6_skenario.joblib yang sudah berhasil diekspor oleh Notebook 1 (15) ke folder aplikasi. Jangan gunakan file ekspor lama.'); st.stop()
 try:
     mtime = MODEL_PATH.stat().st_mtime_ns
     bundle = muat_model(str(MODEL_PATH), mtime)
@@ -213,7 +266,7 @@ except ValueError as e:
     st.error(str(e)); st.stop()
 except Exception:
     st.error('Model tidak dapat dimuat. Pastikan file ekspor tepercaya, lengkap, dan versi pustaka sesuai.'); st.stop()
-key = ('target_revisi_v1', digest, sid, t, algoritma, skenario, mtime)
+key = ('acuan_aktual_target_v4', digest, sid, t, algoritma, skenario, mtime)
 if st.button('Prediksi nilai akademik', type='primary', use_container_width=True):
     try:
         with st.spinner('Menghitung nilai dan profil capaian akademik...'):
@@ -229,7 +282,7 @@ _, nilai, profil = result
 profil = profil.set_index('Kategori').reindex(URUTAN_KATEGORI).reset_index()
 
 st.divider()
-st.subheader('3. Hasil prediksi nilai rapor')
+st.subheader('4. Hasil prediksi nilai rapor')
 sumber = 'Nilai aktual dari dataset (tanpa perubahan)'
 st.caption(f'{sid} · Kelas {kelas} semester {sem} · {target["tahun"]} · {nama_model((algoritma,skenario))} · {jumlah_histori} semester histori')
 nilai_df = pd.DataFrame({'Mata Pelajaran':[NAMA_MAPEL[m] for m in MAPEL],'Nilai Prediksi':[nilai[m] for m in MAPEL]})
@@ -256,11 +309,11 @@ if aktual_mapel is not None:
     profil['Nilai Aktual'] = profil_aktual['Nilai Prediksi'].to_numpy()
     profil['Label Aktual'] = profil_aktual['Label'].to_numpy()
 if profil['Nilai Acuan'].isna().all():
-    st.warning('Nilai acuan pelatihan untuk kelas dan semester target belum tersedia. Prediksi numerik tetap dapat ditampilkan, tetapi label capaian tidak ditentukan. Tidak digunakan acuan dari data pengujian atau kelas lain.')
+    st.warning('Nilai acuan aktual penelitian untuk kelas dan semester target belum tersedia. Prediksi numerik tetap ditampilkan; label tidak ditentukan tanpa acuan.')
 elif (profil['Nilai Prediksi'].notna() & profil['Nilai Acuan'].isna()).any():
-    st.caption('Kategori yang belum mempunyai acuan pelatihan tidak diberi label.')
+    st.caption('Kategori yang belum mempunyai acuan aktual tidak diberi label.')
 
-st.subheader('4. Profil capaian akademik siswa')
+st.subheader('5. Profil capaian akademik siswa')
 colors = {'Unggul':'#147D64','Baik':'#2358AA','Perlu Pendampingan':'#B76A17','Tidak tersedia':'#738096'}
 for start in (0,3):
     for col,(_,r) in zip(st.columns(3),profil.iloc[start:start+3].iterrows()):
@@ -272,7 +325,7 @@ for start in (0,3):
                 st.caption(f'Acuan: {format_nilai(r["Nilai Acuan"])}')
 st.markdown('#### Perbandingan nilai prediksi dan nilai acuan per kategori')
 fig = go.Figure()
-seri_grafik = [('Nilai Prediksi','Nilai prediksi','#2864BA','solid'),('Nilai Acuan','Nilai acuan training','#B76A17','dash')]
+seri_grafik = [('Nilai Prediksi','Nilai prediksi','#2864BA','solid'),('Nilai Acuan','Nilai acuan aktual','#B76A17','dash')]
 if aktual_mapel is not None:
     seri_grafik.append(('Nilai Aktual','Nilai aktual target','#147D64','dot'))
 for col, nama, warna, dash in seri_grafik:
@@ -287,18 +340,18 @@ st.caption('Skala tetap 0–100 dengan tanda 0, 50, dan 100. Garis membandingkan
 if ((profil['Nilai Prediksi'] < 0) | (profil['Nilai Prediksi'] > 100)).any():
     st.warning('Ada prediksi kategori di luar 0–100. Nilai asli model tetap dipertahankan dalam rincian; grafik dibatasi pada skala 0–100.')
 # Tabel ringkasan prediksi dan acuan kategori dihapus dari layar.
-st.caption('Label dihitung sebelum pembulatan: di bawah acuan = Perlu Pendampingan; acuan hingga acuan + 5 = Baik; di atas acuan + 5 = Unggul. Acuan berasal dari data aktual training sesuai kelas dan semester target.')
+st.caption('Label dihitung sebelum pembulatan: di bawah acuan = Perlu Pendampingan; acuan hingga acuan + 5 = Baik; di atas acuan + 5 = Unggul. Acuan berasal dari seluruh rapor aktual penelitian, menurut kelas dan semester target, digabung lintas tahun ajaran. Acuan tetap mengikuti ekspor notebook terbaru, bukan dihitung ulang dari file Excel yang diunggah.')
 st.info('Hasil ini hanya informasi pendukung guru, bukan penilaian kemampuan tetap siswa atau pengganti rapor aktual.')
 
 # Semua unduhan memuat ID siswa dari Excel, periode, dan kombinasi model; tanpa nama siswa.
 def dengan_metadata(df):
-    return df.assign(Kode_Siswa=sid,Kelas_Target=kelas,Semester_Target=sem,Tahun_Ajaran_Target=target['tahun'],Algoritma=algoritma,Skenario=skenario.upper(),Jumlah_Histori=jumlah_histori)[['Kode_Siswa','Kelas_Target','Semester_Target','Tahun_Ajaran_Target','Algoritma','Skenario','Jumlah_Histori']+list(df.columns)]
+    return df.assign(Kode_Siswa=sid,Kelas_Target=kelas,Semester_Target=sem,Tahun_Ajaran_Target=target['tahun'],Algoritma=algoritma,Skenario=skenario.upper(),Jumlah_Histori=jumlah_histori,Sumber_Acuan='Seluruh rapor aktual penelitian (kelas dan semester, lintas tahun ajaran)')[['Kode_Siswa','Kelas_Target','Semester_Target','Tahun_Ajaran_Target','Algoritma','Skenario','Jumlah_Histori','Sumber_Acuan']+list(df.columns)]
 slug = f'{sid.replace(" ","_")}_{target["tahun"].replace("/","-")}_S{sem}_{algoritma.replace(" ","_")}_{skenario}'
 x,y = st.columns(2)
 x.download_button('Unduh prediksi nilai (CSV)',dengan_metadata(nilai_df).to_csv(index=False).encode('utf-8-sig'),f'prediksi_{slug}.csv','text/csv',use_container_width=True)
 y.download_button('Unduh profil capaian (CSV)',dengan_metadata(profil).to_csv(index=False).encode('utf-8-sig'),f'profil_{slug}.csv','text/csv',use_container_width=True)
 
-st.subheader('5. Rincian laporan per kategori profil capaian akademik siswa')
+st.subheader('6. Rincian laporan per kategori profil capaian akademik siswa')
 refs = acuan_mapel_target(bundle,kelas,sem)
 detail = rincian_mapel(nilai,refs,kelas)
 if aktual_mapel is not None:

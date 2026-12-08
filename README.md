@@ -1,49 +1,32 @@
-# Sistem Prediksi Profil Capaian Akademik Siswa
+# Streamlit – Revisi nilai acuan aktual dan urutan pemilihan target
 
-Implementasi penelitian Putri Qurratu Aini — SDIT Ulil Albab. Python 3.11 direkomendasikan. Aplikasi memprediksi nilai rapor dengan Random Forest Long History, bukan klasifikasi langsung.
+Sumber hasil: Notebook 1 (15).ipynb. Model Random Forest LONG tetap terbaik. MAE validasi 2,9047; MAE pengujian 2,8983; RMSE 3,8314; R² 0,6317. Label mata pelajaran 1.011/1.376 (73,47%); label kategori 616/808 (76,24%).
 
-## Isi folder
-- `app.py`: dashboard Streamlit (Beranda, Prediksi Akademik).
-- `engine.py`: pemrosesan Excel, 62 fitur, pembentukan target, prediksi dan label.
-- `export_model.py`: salin seluruh isinya sebagai cell baru terakhir notebook asli yang telah selesai dijalankan.
-- `train_model.py`: alternatif melatih 10 RF Long saja menggunakan cell asli dan parameter mode cepat yang terlihat pada notebook (100 trees, max_depth=None, min_samples_leaf=1, min_samples_split=2, max_features=1.0, random_state=42). Tidak mengulang perbandingan 6 model. Hasil dapat berbeda jika versi library/data berubah.
-- `requirements.txt`: dependensi aplikasi. Samakan versi scikit-learn dengan lingkungan ekspor model.
-
-## 1. Siapkan model dan data
-
-**Opsi utama (disarankan):** buka notebook asli, jalankan sampai pelatihan dan pembentukan kategori selesai. Salin isi `export_model.py` ke cell terakhir dan jalankan. Unduh `model_rf_long.joblib`, kemudian letakkan di folder yang sama dengan `app.py`. Artefak ini memuat 10 model yang sudah dilatih, urutan fitur, median data training dan nilai acuan kategori per kelas/semester. Jangan gunakan model dari sumber tak tepercaya (joblib dapat menjalankan kode saat dibuka).
-
-Salin Excel asli dengan nama `data skripsi (2).xlsx` ke folder aplikasi atau unggah melalui halaman Prediksi. Gunakan file asli untuk reproduksi model dan file riwayat yang memiliki format sama untuk inferensi. Kolom: `id_siswa`, `nama_siswa`, `kelas`, `semester`, `tahun_ajaran`, `pai`, `matematika`, `pancasila`, `b.indonesia`, `pjok`, `senbud`, `b.inggris`, `b.madura`, `b.arab`, `ipas`. Kolom angkatan boleh ada. Tidak perlu mengisi IPAS kosong dengan nol.
-
-**Opsi alternatif:** jika notebook tidak memiliki model yang masih tersimpan, siapkan Excel asli di folder aplikasi, instal dependensi, lalu `python train_model.py`. Script memakai split siswa 80/10/10 seed 42 dan periode target 2021/2022–2025/2026 sesuai notebook. Script hanya melatih model Long yang dipilih; tidak melakukan ulang eksperimen lengkap. Untuk mempertahankan model penelitian secara persis, gunakan opsi utama dan lingkungan library asli.
-
-## 2. Instal dan jalankan
-
-Buka terminal VS Code pada folder ini. Windows:
-
-```powershell
-py -3.11 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-# Jika model diekspor menggunakan versi sklearn lain, sesuaikan X.Y.Z dengan versi yang dicetak saat ekspor:
-# .venv\Scripts\python -m pip install scikit-learn==X.Y.Z
-.venv\Scripts\python -m streamlit run app.py
-```
-
-Linux/macOS:
+## Penggunaan
+1. Ganti app.py dan engine.py pada folder repository dengan file dalam paket ini.
+2. Unduh `model_6_skenario.joblib` **dari hasil eksekusi Notebook 1 (15)** di Deepnote. Output menunjukkan ekspor sukses, 60 model, 39,05 MB. Ganti file lama dengan file tersebut. Tidak perlu ekspor ulang jika hasil ini tersedia.
+3. Gunakan `requirements.txt` hasil ekspor notebook terbaru (scikit-learn 1.7.2; XGBoost 3.2.0). Paket ini tidak menyertakan model, requirements dari lingkungan Deepnote, atau Excel rapor.
+4. Jalankan `python -m streamlit run app.py` untuk tes lokal.
+5. Push file yang berubah ke branch deployment; jangan unggah Excel pribadi ke repository publik.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m streamlit run app.py
+git status
+git add app.py engine.py model_6_skenario.joblib requirements.txt README.md
+git commit -m "Revisi acuan aktual dan filter target prediksi"
+git push origin main
 ```
 
-Jika memakai alternatif pelatihan, jalankan `.venv\Scripts\python train_model.py` (Windows) atau `.venv/bin/python train_model.py` (Linux/macOS) sebelum membuka halaman prediksi.
+Gunakan README.md paket ini jika ingin mengganti README lama; jika tidak, hilangkan README.md dari git add. Jika branch deployment bukan main, sesuaikan nama branch. Akses aplikasi dari URL deployment yang sama.
 
-## 3. Cara pakai
-1. Beranda menampilkan metrik yang dilaporkan penelitian, bukan evaluasi ulang terhadap data unggahan.
-2. Prediksi Akademik: pilih nama siswa (dibedakan dengan ID), kelas target, semester dan tahun ajaran. Hanya target yang mempunyai dua semester riwayat aktual berurutan tersedia. Target historis menggunakan kelas aktual dari metadata; target setelah riwayat terakhir mengasumsikan kenaikan kelas normal setelah semester 2. Maksimum kelas 6 semester 2. Tidak ada prediksi rekursif.
-3. Tekan Prediksi; nilai numerik ditampilkan dalam tabel/grafik, diikuti enam kategori dan label. Bila IPAS tidak diajarkan, tampilkan tidak tersedia, bukan 0. Bila acuan tidak tersedia, label tidak ditetapkan. Label dihitung dari angka penuh; pembulatan hanya untuk tampilan.
-4. Target historis dapat dibandingkan dengan nilai aktual secara opsional. Nilai target tidak masuk fitur. Siswa historis bisa berasal dari kelompok training sehingga prediksi tersebut tidak membuktikan kinerja model pada data independen.
+## Alur prediksi
+Kelas target → semester target → tahun ajaran target → ID siswa terfilter → pilihan model yang memenuhi syarat → histori → prediksi → profil → unduhan.
+- SHORT perlu catatan t−1; LONG perlu t−2 dan t−1 dan menggunakan seluruh catatan sebelum target. Model LONG tidak ditawarkan jika tidak memenuhi syarat. Model terbaik menjadi default jika tersedia.
+- Target mencakup periode aktual yang memenuhi syarat atau tepat satu semester setelah catatan terakhir dengan asumsi kenaikan kelas normal; tidak mengisi celah historis. Kelanjutan kelas berikutnya bukan verifikasi status siswa aktif.
+- Nilai historis hanya periode sebelum target dan dibuka satu per satu, tidak dapat diedit. Nilai aktual target hanya pembanding.
+- Acuan disimpan dalam model hasil ekspor terbaru, berasal dari seluruh 2.199 catatan rapor aktual (337 siswa), digabung lintas tahun ajaran menurut kelas dan semester. Tidak dihitung ulang dari unggahan. Validasi memeriksa 116 baris acuan mapel dan 68 acuan kategori beserta kolom Jumlah_Aktual dan contoh keluaran notebook. Tidak menggunakan acuan training lama. Median fitur tetap berasal dari training.
+- IPAS kelas 1–2 tidak tersedia. Aturan label tetap: di bawah acuan = Perlu Pendampingan; acuan hingga acuan+5 inklusif = Baik; di atas acuan+5 = Unggul.
+- ID asli dataset dipertahankan; nama siswa dibuang dari data aplikasi. Tabel baca-saja dan angka rata tengah. Grafik garis kategori berskala 0, 50, 100. CSV dan PDF mencantumkan sumber acuan baru.
+- Evaluasi label menggunakan acuan empiris seluruh data, termasuk data pengujian; bukan evaluasi label dengan acuan independen. Metrik regresi tidak berubah.
 
-## Privasi dan keterbatasan
-File Excel dan model terlatih tidak disertakan karena tidak ada pada lampiran (PDF dan notebook hanya menyediakan metodologi/kode/hasil). Jalankan secara lokal atau di lingkungan privat dengan kontrol akses sekolah; aplikasi ini belum memiliki autentikasi. Jangan unggah nama, nilai anak, atau model penelitian ke repositori/Streamlit publik. `.gitignore` mencegah file tersebut ikut terunggah secara tidak sengaja, tetapi bukan mekanisme autentikasi. Hasil prediksi merupakan informasi pendukung, bukan keputusan akademik otomatis. Tidak ada jaminan nilai aktual akan sama dengan prediksi.
+## Pemeriksaan
+Sintaks kedua file valid. Pengujian dengan data dan model buatan mencakup filter kelas/semester/tahun, kasus kelas 1 semester 2 dan kelas 6 semester 2, syarat LONG, enam jalur prediksi, penolakan acuan lama, pengecualian nilai target, nama siswa tidak terbawa dan pembuatan enam PDF. Model asli dan Excel asli belum tersedia di lingkungan pengujian; antarmuka Streamlit belum dijalankan langsung. Gunakan deployment privat atau akses terbatas untuk data rapor siswa.

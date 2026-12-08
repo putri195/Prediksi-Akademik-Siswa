@@ -1,4 +1,4 @@
-"""Pembentukan fitur dinamis dan profil sesuai Notebook 1 (14)."""
+"""Pembentukan fitur dinamis dan profil sesuai Notebook 1 (15)."""
 import re
 import numpy as np
 import pandas as pd
@@ -74,6 +74,54 @@ def opsi_target(riwayat, skenario='long'):
         if not 1<=k<=6: continue
         hasil.append({'periode':t,'kelas':k,'semester':sem,'tahun':tahun,'historis':aktual is not None})
     return hasil
+
+def indeks_target(raw):
+    """Indeks target -> siswa -> target dan model yang memenuhi histori.
+    SHORT menjadi syarat minimum; LONG hanya jika t-2 dan t-1 tersedia.
+    Target aktual atau tepat satu semester setelah rapor terakhir.
+    """
+    hasil = {}
+    for sid, hist in raw.groupby('id_siswa', sort=True):
+        long_periods = {o['periode'] for o in opsi_target(hist, 'long')}
+        for o in opsi_target(hist, 'short'):
+            k = (o['kelas'], o['semester'], o['periode'])
+            hasil.setdefault(k, {})[str(sid)] = {
+                'target': o,
+                'skenario': ('short', 'long') if o['periode'] in long_periods else ('short',)
+            }
+    return hasil
+
+
+def validasi_acuan_aktual(bundle):
+    """Tolak ekspor lama: notebook 15 menghasilkan 116 acuan mapel dan 68 kategori.
+    Jumlah_Aktual merupakan kolom baru pada kedua tabel acuan.
+    """
+    keys = ['tingkat_kelas_target', 'semester_target']
+    for nama, dim, domain, jumlah in [
+        ('acuan_mapel', 'Mata Pelajaran', MAPEL, 116),
+        ('acuan_kategori', 'Kategori', list(KATEGORI), 68)
+    ]:
+        t = bundle.get(nama)
+        cols = keys + [dim, 'Nilai_Acuan', 'Jumlah_Aktual', 'Batas_Unggul']
+        if not isinstance(t, pd.DataFrame) or not set(cols).issubset(t.columns):
+            raise ValueError('Acuan lama terdeteksi. Gunakan model_6_skenario.joblib hasil ekspor Notebook 1 (15).')
+        expected = {(k, s, m) for k in range(1, 7) for s in (1, 2) for m in domain
+                    if not (k <= 2 and m in ('ipas', 'Sains'))}
+        if len(t) != jumlah or set(t[keys+[dim]].itertuples(index=False, name=None)) != expected:
+            raise ValueError('Kelompok nilai acuan tidak lengkap atau bukan hasil Notebook 1 (15).')
+        v = t['Nilai_Acuan'].to_numpy(dtype=float)
+        n = t['Jumlah_Aktual'].to_numpy(dtype=float)
+        if not (np.isfinite(v).all() and ((v >= 0) & (v <= 100)).all() and
+                np.isfinite(n).all() and (n > 0).all() and (n == np.floor(n)).all() and
+                np.allclose(t['Batas_Unggul'].to_numpy(dtype=float), v + 5)):
+            raise ValueError('Nilai acuan aktual tidak valid.')
+        # Jumlah aktual dan nilai contoh dari output Cell 57, bukan acuan dibulatkan untuk prediksi.
+        check_dim = 'matematika' if dim == 'Mata Pelajaran' else 'Numerasi'
+        sample = t[(t.tingkat_kelas_target == 1) & (t.semester_target == 1) & (t[dim] == check_dim)].iloc[0]
+        if int(sample.Jumlah_Aktual) != 211 or not np.isclose(float(sample.Nilai_Acuan), 87.74, atol=0.00501, rtol=0):
+            raise ValueError('Acuan tidak cocok dengan keluaran Notebook 1 (15). Gunakan ekspor terbaru.')
+    return True
+
 
 def ambil_histori(riwayat, target, skenario='long'):
     """Seluruh rapor aktual sebelum target; SHORT hanya mensyaratkan t-1."""
@@ -212,11 +260,11 @@ def laporan_pdf(kode_siswa, target, profil, detail, sumber, algoritma, skenario,
     def txt(v): return '-' if pd.isna(v) else f'{v:.2f}'
     def table(rows,widths,header=None):
         t=Table(rows,colWidths=widths,hAlign='LEFT')
-        commands=[('FONTNAME',(0,0),(-1,-1),'Helvetica'),('FONTSIZE',(0,0),(-1,-1),8.5),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('GRID',(0,0),(-1,-1),.35,colors.HexColor('#B6C4D4')),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]
+        commands=[('FONTNAME',(0,0),(-1,-1),'Helvetica'),('FONTSIZE',(0,0),(-1,-1),8.5),('VALIGN',(0,0),(-1,-1),'MIDDLE'),('GRID',(0,0),(-1,-1),.8,colors.HexColor('#64748B')),('ALIGN',(1,0),(-1,-1),'CENTER'),('TOPPADDING',(0,0),(-1,-1),4),('BOTTOMPADDING',(0,0),(-1,-1),4)]
         if header: commands += [('BACKGROUND',(0,0),(-1,0),colors.HexColor(header)),('FONTNAME',(0,0),(-1,0),'Helvetica-Bold')]
         t.setStyle(TableStyle(commands)); return t
     story=[Paragraph('LAPORAN PREDIKSI PROFIL CAPAIAN AKADEMIK',heading),Paragraph(escape(f'SDIT Ulil Albab | {algoritma} - {skenario.title()} History'),normal),Spacer(1,8)]
-    story.append(table([['Kode siswa',Paragraph(escape(kode_siswa),normal)],['Kelas / semester',f"{target['kelas']} / {target['semester']}"],['Tahun ajaran',target['tahun']],['Sumber masukan',Paragraph(escape(sumber),normal)],['Jumlah histori',str(jumlah_histori)+' semester']],[125,410]))
+    story.append(table([['Kode siswa',Paragraph(escape(kode_siswa),normal)],['Kelas / semester',f"{target['kelas']} / {target['semester']}"],['Tahun ajaran',target['tahun']],['Sumber masukan',Paragraph(escape(sumber),normal)],['Jumlah histori',str(jumlah_histori)+' semester'],['Sumber acuan',Paragraph('Seluruh rapor aktual penelitian (lintas tahun ajaran)',normal)]],[125,410]))
     story.append(Spacer(1,9))
     palette={'Unggul':'#D6EBC8','Baik':'#F6EAC1','Perlu Pendampingan':'#F9D8CB','Tidak tersedia':'#E8EDF2'}
     for no, kat in enumerate(URUTAN_KATEGORI, 1):
@@ -228,6 +276,6 @@ def laporan_pdf(kode_siswa, target, profil, detail, sumber, algoritma, skenario,
             rows.append([d['Mata Pelajaran']] + ([txt(d['Nilai Aktual'])] if ada_aktual else []) + [txt(d['Nilai Prediksi']),txt(d['Nilai Acuan Mapel'])])
         widths = [235,100,100,100] if ada_aktual else [255,140,140]
         story.append(KeepTogether([header,table(rows,widths,'#E8EEF5'),Spacer(1,5)]))
-    story += [Paragraph('<b>Aturan label:</b> Perlu Pendampingan: nilai di bawah acuan; Baik: acuan sampai acuan + 5 (inklusif); Unggul: di atas acuan + 5.',normal),Spacer(1,3),Paragraph('Acuan berasal dari data training menurut kelas dan semester target. Tanda (-) berarti tidak tersedia. Hasil prediksi hanya informasi pendukung guru, bukan nilai rapor resmi.',normal)]
+    story += [Paragraph('<b>Aturan label:</b> Perlu Pendampingan: nilai di bawah acuan; Baik: acuan sampai acuan + 5 (inklusif); Unggul: di atas acuan + 5.',normal),Spacer(1,3),Paragraph('Acuan berasal dari seluruh nilai rapor aktual penelitian menurut tingkat kelas dan semester, digabung lintas tahun ajaran (bukan berdasarkan pembagian dataset). Tanda (-) berarti tidak tersedia. Hasil prediksi hanya informasi pendukung guru, bukan nilai rapor resmi.',normal)]
     doc.build(story)
     return buf.getvalue()
